@@ -8,10 +8,12 @@ import type { TargetAuthService } from '../platform/targets/base-target-adapter'
 import { encryptToken } from '../security/safe-storage'
 import {
   STORES_IPC_CHANNELS,
+  type DeleteStoreResult,
   type ListStoresResult,
   type RefreshAuthorizationResult,
   type StoreAuthStatus,
-  type StorePlatform
+  type StorePlatform,
+  type UpdateStorePayload
 } from './contracts/stores'
 import { TASKS_IPC_CHANNELS, type ListTasksQuery } from './contracts/tasks'
 import type { TaskQueue } from '../tasks/queue'
@@ -52,37 +54,30 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
     return store
   }
 
+  async function toStoreRecord(storeRow: typeof stores.$inferSelect) {
+    const platform = normalizeStorePlatform(storeRow.platform)
+    const authService = authServices[platform]
+    const authRows = await db
+      .select()
+      .from(storeAuthorizations)
+      .where(eq(storeAuthorizations.storeId, storeRow.id))
+      .orderBy(desc(storeAuthorizations.createdAt))
+      .limit(1)
+    const auth = authRows.at(0)
+    const authStatus: StoreAuthStatus = auth ? await authService.getStatus(String(storeRow.id)) : 'expired'
+
+    return {
+      id: String(storeRow.id),
+      name: storeRow.name,
+      platform,
+      authStatus,
+      expiresAt: auth?.expiresAt ?? null
+    }
+  }
+
   async function listStores(): Promise<ListStoresResult> {
     const storeRows = await db.select().from(stores).orderBy(desc(stores.createdAt))
-    const authRows = await db.select().from(storeAuthorizations).orderBy(desc(storeAuthorizations.createdAt))
-
-    const latestAuthByStoreId = new Map<number, (typeof authRows)[number]>()
-    for (const authRow of authRows) {
-      if (!latestAuthByStoreId.has(authRow.storeId)) {
-        latestAuthByStoreId.set(authRow.storeId, authRow)
-      }
-    }
-
-    const records = await Promise.all(
-      storeRows.map(async (storeRow) => {
-        const platform = normalizeStorePlatform(storeRow.platform)
-        const authService = authServices[platform]
-        const auth = latestAuthByStoreId.get(storeRow.id)
-        const authStatus: StoreAuthStatus = auth
-          ? await authService.getStatus(String(storeRow.id))
-          : 'expired'
-
-        return {
-          id: String(storeRow.id),
-          name: storeRow.name,
-          platform,
-          authStatus,
-          expiresAt: auth?.expiresAt ?? null
-        }
-      })
-    )
-
-    return records
+    return Promise.all(storeRows.map((storeRow) => toStoreRecord(storeRow)))
   }
 
   ipcMain.handle(TASKS_IPC_CHANNELS.list, async (_event, query?: ListTasksQuery) => {
@@ -121,13 +116,40 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
       expiresAt: refreshed.expiresAt
     })
 
-    return {
-      id: String(inserted.id),
-      name: inserted.name,
-      platform,
-      authStatus: await authService.getStatus(String(inserted.id)),
-      expiresAt: refreshed.expiresAt
+    return toStoreRecord(inserted)
+  })
+
+  ipcMain.handle(
+    STORES_IPC_CHANNELS.updateStore,
+    async (_event, payload: UpdateStorePayload) => {
+      const name = payload.name.trim()
+      if (!name) {
+        throw new Error('Store name is required')
+      }
+
+      await requireStoreById(payload.storeId)
+      const updatedRows = await db
+        .update(stores)
+        .set({
+          name,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(eq(stores.id, toStoreId(payload.storeId)))
+        .returning()
+
+      const updated = updatedRows.at(0)
+      if (!updated) {
+        throw new Error(`Failed to update store: ${payload.storeId}`)
+      }
+
+      return toStoreRecord(updated)
     }
+  )
+
+  ipcMain.handle(STORES_IPC_CHANNELS.deleteStore, async (_event, payload: { storeId: string }): Promise<DeleteStoreResult> => {
+    await requireStoreById(payload.storeId)
+    await db.delete(stores).where(eq(stores.id, toStoreId(payload.storeId)))
+    return { deleted: true }
   })
 
   ipcMain.handle(STORES_IPC_CHANNELS.getAuthorizeUrl, async (_event, payload: { storeId: string }) => {
@@ -160,6 +182,8 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
     ipcMain.removeHandler(TASKS_IPC_CHANNELS.list)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.list)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.createDemoStore)
+    ipcMain.removeHandler(STORES_IPC_CHANNELS.updateStore)
+    ipcMain.removeHandler(STORES_IPC_CHANNELS.deleteStore)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.getAuthorizeUrl)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.refreshAuthorization)
   }

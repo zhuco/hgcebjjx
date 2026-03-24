@@ -15,6 +15,12 @@ const fallbackBridge: StoreBridgeApi = {
   createDemoStore: async () => {
     throw new Error('storeBridge is not available in renderer context')
   },
+  updateStore: async () => {
+    throw new Error('storeBridge is not available in renderer context')
+  },
+  deleteStore: async () => {
+    throw new Error('storeBridge is not available in renderer context')
+  },
   getAuthorizeUrl: async () => {
     throw new Error('storeBridge is not available in renderer context')
   },
@@ -53,6 +59,20 @@ export function StoreListPage() {
     }
   })
 
+  const updateStoreMutation = useMutation({
+    mutationFn: (payload: { storeId: string; name: string }) => getStoreBridge().updateStore(payload),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['stores', 'list'] })
+    }
+  })
+
+  const deleteStoreMutation = useMutation({
+    mutationFn: (storeId: string) => getStoreBridge().deleteStore(storeId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['stores', 'list'] })
+    }
+  })
+
   const columns: ColumnsType<StoreRecord> = [
     {
       title: '平台',
@@ -80,15 +100,51 @@ export function StoreListPage() {
       title: '操作',
       key: 'actions',
       render: (_value, store) => (
-        <Button
-          onClick={() => {
-            setSelectedStore(store)
-            setAuthorizeUrl(null)
-            setDrawerOpen(true)
-          }}
-        >
-          授权
-        </Button>
+        <Space>
+          <Button
+            onClick={() => {
+              setSelectedStore(store)
+              setAuthorizeUrl(null)
+              setDrawerOpen(true)
+            }}
+          >
+            授权
+          </Button>
+          <Button
+            onClick={async () => {
+              const nextName = window.prompt('请输入新的店铺名称', store.name)
+              if (!nextName || nextName.trim() === store.name) {
+                return
+              }
+
+              try {
+                await updateStoreMutation.mutateAsync({ storeId: store.id, name: nextName })
+                messageApi.success('店铺名称已更新')
+              } catch (error) {
+                messageApi.error((error as Error).message)
+              }
+            }}
+          >
+            重命名
+          </Button>
+          <Button
+            danger
+            onClick={async () => {
+              try {
+                await deleteStoreMutation.mutateAsync(store.id)
+                if (selectedStore?.id === store.id) {
+                  setDrawerOpen(false)
+                  setSelectedStore(null)
+                }
+                messageApi.success('店铺已删除')
+              } catch (error) {
+                messageApi.error((error as Error).message)
+              }
+            }}
+          >
+            删除
+          </Button>
+        </Space>
       )
     }
   ]

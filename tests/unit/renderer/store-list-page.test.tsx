@@ -2,18 +2,11 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { StoreListPage } from '../../../src/renderer/src/features/stores/pages/StoreListPage'
-import type { StoreRecord } from '../../../src/main/ipc/contracts/stores'
-
-interface StoreBridge {
-  listStores: () => Promise<StoreRecord[]>
-  createDemoStore: () => Promise<StoreRecord>
-  getAuthorizeUrl: (storeId: string) => Promise<string>
-  refreshAuthorization: (storeId: string) => Promise<{ expiresAt: string }>
-}
+import type { StoreBridgeApi, StoreRecord } from '../../../src/main/ipc/contracts/stores'
 
 declare global {
   interface Window {
-    storeBridge?: StoreBridge
+    storeBridge?: StoreBridgeApi
   }
 }
 
@@ -73,6 +66,21 @@ describe('StoreListPage', () => {
         }
         stores.push(demoStore)
         return demoStore
+      }),
+      updateStore: vi.fn(async ({ storeId, name }: { storeId: string; name: string }) => {
+        const target = stores.find((store) => store.id === storeId)
+        if (!target) {
+          throw new Error(`Store not found: ${storeId}`)
+        }
+        target.name = name
+        return target
+      }),
+      deleteStore: vi.fn(async (storeId: string) => {
+        const index = stores.findIndex((store) => store.id === storeId)
+        if (index >= 0) {
+          stores.splice(index, 1)
+        }
+        return { deleted: true }
       }),
       getAuthorizeUrl: vi.fn(async (storeId: string) => `https://mock-auth.local/${storeId}`),
       refreshAuthorization: vi.fn(async () => ({ expiresAt: '2027-01-01T00:00:00.000Z' }))
