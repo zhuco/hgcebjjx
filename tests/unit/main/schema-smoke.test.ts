@@ -1,14 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { schema, schemaTableNames } from '../../../src/main/db/schema'
+import { schemaTableNames } from '../../../src/main/db/schema'
 
 describe('schema bootstrap', () => {
-  it('registers the core domain tables', () => {
-    expect(schemaTableNames).toContain('stores')
-    expect(schemaTableNames).toContain('products')
-    expect(schemaTableNames).toContain('publish_tasks')
-  })
+  it('exports the exact expected table-name set', () => {
+    const expectedTableNames = [
+      'app_settings',
+      'stores',
+      'store_authorizations',
+      'source_products',
+      'source_snapshots',
+      'products',
+      'product_attributes',
+      'publish_products',
+      'publish_tasks',
+      'category_mappings',
+      'attribute_mappings',
+      'default_value_rules',
+      'operation_logs'
+    ]
 
-  it('derives exported table names from schema registration', () => {
-    expect(schemaTableNames).toHaveLength(Object.keys(schema).length)
+    expect([...schemaTableNames].sort()).toEqual(expectedTableNames.sort())
   })
 })
