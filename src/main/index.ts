@@ -1,5 +1,5 @@
 import { app, BrowserWindow } from 'electron'
-import { join } from 'node:path'
+import { resolveMigrationsFolder } from './bootstrap/migrations-path'
 import { createMainWindow } from './bootstrap/window'
 import type { AppDatabaseConnection } from './db/client'
 import { openAppDatabase } from './db/client'
@@ -23,7 +23,11 @@ function cleanupResources() {
 
 app.whenReady()
   .then(async () => {
-    const migrationsFolder = join(process.cwd(), 'drizzle')
+    const migrationsFolder = resolveMigrationsFolder({
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
+      isPackaged: app.isPackaged
+    })
     appDatabase = openAppDatabase(app.getPath('userData'), { migrationsFolder })
     taskQueue = createTaskQueue({ db: appDatabase.db })
 
@@ -55,4 +59,3 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   cleanupResources()
 })
-
