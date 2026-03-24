@@ -1,6 +1,5 @@
 import { Navigate, createHashRouter } from 'react-router-dom'
 import { DesktopLayout } from './layout/DesktopLayout'
-import { primaryNavItems } from './navigation'
 
 const PlaceholderPage = ({ title }: { title: string }) => {
   return <div>{title} 页面占位</div>
