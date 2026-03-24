@@ -20,7 +20,14 @@ interface FixtureBuildResult {
   snapshotHtml: string
 }
 
-function ensureProductIdFromUrl(sourceUrl: string): string {
+const fixtureSourcePrefixes: Record<SourcePlatform, string> = {
+  taobao: 'tb',
+  pdd: 'pdd',
+  '1688': '1688',
+  douyin: 'dy'
+}
+
+export function resolveSourceIdentityTokenFromUrl(sourceUrl: string): string {
   try {
     const parsed = new URL(sourceUrl)
     const idFromQuery =
@@ -46,6 +53,14 @@ function ensureProductIdFromUrl(sourceUrl: string): string {
   return `fixture-${Date.now()}`
 }
 
+export function buildFixtureSourceProductId(sourcePlatform: SourcePlatform, sourceIdentityToken: string): string {
+  return `${fixtureSourcePrefixes[sourcePlatform]}-${sourceIdentityToken}`
+}
+
+export function resolveFixtureSourceProductId(sourcePlatform: SourcePlatform, sourceUrl: string): string {
+  return buildFixtureSourceProductId(sourcePlatform, resolveSourceIdentityTokenFromUrl(sourceUrl))
+}
+
 export abstract class BaseSourceAdapter implements SourceCaptureService {
   readonly sourcePlatform: SourcePlatform
 
@@ -54,7 +69,7 @@ export abstract class BaseSourceAdapter implements SourceCaptureService {
   }
 
   async capture(sourceUrl: string): Promise<NormalizedCapturedProduct> {
-    const fixture = this.buildFixture(sourceUrl, ensureProductIdFromUrl(sourceUrl))
+    const fixture = this.buildFixture(sourceUrl, resolveSourceIdentityTokenFromUrl(sourceUrl))
     const rawPayloadJson = JSON.stringify({
       sourcePlatform: this.sourcePlatform,
       sourceUrl,
