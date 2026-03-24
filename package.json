@@ -6,12 +6,16 @@
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
+    "dev:desktop": "powershell -ExecutionPolicy Bypass -File ./scripts/desktop-runtime.ps1 dev:desktop",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
+    "abi:node": "powershell -ExecutionPolicy Bypass -File ./scripts/desktop-runtime.ps1 abi:node",
+    "abi:electron": "powershell -ExecutionPolicy Bypass -File ./scripts/desktop-runtime.ps1 abi:electron",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "test:e2e": "playwright test",
+    "test:e2e:stable": "powershell -ExecutionPolicy Bypass -File ./scripts/desktop-runtime.ps1 test:e2e:stable",
     "db:generate": "drizzle-kit generate"
   },
   "keywords": [],

@@ -1,4 +1,6 @@
 .worktrees/
+.electron-abi/
+.electron-abi-*/
 node_modules/
 dist/
 out/
