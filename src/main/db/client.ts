@@ -1,9 +1,6 @@
 import BetterSqlite3 from 'better-sqlite3'
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { existsSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { ensureAppPaths } from '../bootstrap/app-paths'
 import type { AppPaths } from '../../shared/models/app-paths'
 import { schema } from './schema'
@@ -20,17 +17,8 @@ export interface AppDatabaseConnection extends DatabaseClient {
   paths: AppPaths
 }
 
-const resolveMigrationsFolder = (): string => {
-  const moduleDir = dirname(fileURLToPath(import.meta.url))
-  const folderCandidates = [resolve(moduleDir, '../../../drizzle'), resolve(process.cwd(), 'drizzle')]
-
-  const folder = folderCandidates.find((candidate) => existsSync(candidate))
-
-  if (!folder) {
-    throw new Error('Drizzle migrations folder was not found.')
-  }
-
-  return folder
+export interface OpenAppDatabaseOptions {
+  migrationsFolder: string
 }
 
 export function createDatabaseClient(dbPath: string): DatabaseClient {
@@ -43,10 +31,16 @@ export function createDatabaseClient(dbPath: string): DatabaseClient {
   return { sqlite, db }
 }
 
-export function openAppDatabase(rootDir: string): AppDatabaseConnection {
+export function openAppDatabase(rootDir: string, options: OpenAppDatabaseOptions): AppDatabaseConnection {
   const paths = ensureAppPaths(rootDir)
   const client = createDatabaseClient(paths.dbPath)
-  migrate(client.db, { migrationsFolder: resolveMigrationsFolder() })
+
+  try {
+    migrate(client.db, { migrationsFolder: options.migrationsFolder })
+  } catch (error) {
+    client.sqlite.close()
+    throw error
+  }
 
   return {
     ...client,
