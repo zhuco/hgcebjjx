@@ -167,7 +167,7 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     const storeRows = await db
       .select()
       .from(stores)
-      .where(sql`${stores.name} NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
+      .where(sql`lower(${stores.name}) NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
       .orderBy(desc(stores.createdAt))
     return Promise.all(storeRows.map((storeRow) => toStoreRecord(storeRow)))
   }
@@ -213,7 +213,7 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     const visibleStores = await db
       .select({ name: stores.name })
       .from(stores)
-      .where(sql`${stores.name} NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
+      .where(sql`lower(${stores.name}) NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
     const nextIndex = visibleStores.length + 1
     const platform: StorePlatform = nextIndex % 2 === 0 ? 'douyin' : 'pdd'
     const authService = authServices[platform]
