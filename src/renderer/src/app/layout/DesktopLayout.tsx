@@ -1,6 +1,6 @@
 import { Layout, Menu, Typography } from 'antd'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { primaryNavItems } from '../router'
+import { primaryNavItems } from '../navigation'
 
 const { Content, Header, Sider } = Layout
 
