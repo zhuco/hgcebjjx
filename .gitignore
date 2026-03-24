@@ -9,3 +9,4 @@ out/
 logs/
 snapshots/
 test-results/
+.e2e-build-lock/
