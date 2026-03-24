@@ -2,36 +2,18 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Space, Table, Tag, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import type {
-  CaptureBridgeApi,
   CaptureHistoryRecord,
   SubmitCapturePayload
 } from '../../../../../main/ipc/contracts/capture'
+import { BatchCaptureWorkbench } from '../components/BatchCaptureWorkbench'
 import { CaptureForm, type CaptureFormValues } from '../components/CaptureForm'
+import { getCaptureBridge } from '../bridge'
 
 const platformTagColor: Record<string, string> = {
   taobao: 'orange',
   pdd: 'red',
   '1688': 'gold',
   douyin: 'geekblue'
-}
-
-const fallbackBridge: CaptureBridgeApi = {
-  submitCapture: async () => {
-    throw new Error('captureBridge is not available in renderer context')
-  },
-  listCaptureHistory: async () => {
-    throw new Error('captureBridge is not available in renderer context')
-  },
-  previewBatchCapture: async () => {
-    throw new Error('captureBridge is not available in renderer context')
-  },
-  submitBatchCapture: async () => {
-    throw new Error('captureBridge is not available in renderer context')
-  }
-}
-
-function getCaptureBridge(): CaptureBridgeApi {
-  return window.captureBridge ?? fallbackBridge
 }
 
 function formatPlatform(platform: CaptureHistoryRecord['sourcePlatform']) {
@@ -115,19 +97,22 @@ export function CaptureCenterPage() {
   }
 
   return (
-    <Space direction="vertical" size={16} style={{ width: '100%' }}>
+    <Space orientation="vertical" size={16} style={{ width: '100%' }}>
       {messageContextHolder}
       <Typography.Title level={4} style={{ margin: 0 }}>
         采集中心
       </Typography.Title>
       <CaptureForm loading={submitMutation.isPending} onSubmit={handleSubmit} />
-      <Table<CaptureHistoryRecord>
-        rowKey={(record) => String(record.sourceProductId)}
-        columns={columns}
-        dataSource={historyQuery.data ?? []}
-        loading={historyQuery.isLoading}
-        pagination={false}
-      />
+      <BatchCaptureWorkbench />
+      <div data-testid="capture-history-table">
+        <Table<CaptureHistoryRecord>
+          rowKey={(record) => String(record.sourceProductId)}
+          columns={columns}
+          dataSource={historyQuery.data ?? []}
+          loading={historyQuery.isLoading}
+          pagination={false}
+        />
+      </div>
     </Space>
   )
 }
