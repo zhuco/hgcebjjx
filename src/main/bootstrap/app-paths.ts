@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AppPaths } from '../../shared/models/app-paths'
 
 const normalizeRootDir = (rootDir: string) => rootDir.replace(/[\\/]+$/, '')
@@ -9,11 +9,11 @@ export function resolveAppPaths(rootDir: string): AppPaths {
 
   return {
     rootDir: normalizedRootDir,
-    dbPath: `${normalizedRootDir}/data/app.db`,
-    imageRootPath: `${normalizedRootDir}/images`,
-    snapshotRootPath: `${normalizedRootDir}/snapshots`,
-    logRootPath: `${normalizedRootDir}/logs`,
-    backupRootPath: `${normalizedRootDir}/backups`
+    dbPath: join(normalizedRootDir, 'data', 'app.db'),
+    imageRootPath: join(normalizedRootDir, 'images'),
+    snapshotRootPath: join(normalizedRootDir, 'snapshots'),
+    logRootPath: join(normalizedRootDir, 'logs'),
+    backupRootPath: join(normalizedRootDir, 'backups')
   }
 }
 
