@@ -182,4 +182,78 @@ describe('capture IPC registration path', () => {
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
+
+  it('registers submitBatch handler and applies skip policy to duplicate preview items', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-capture-ipc-submit-batch-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+    let disposeRoutes: (() => void) | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      const taskQueue = createTaskQueue({ db: client.db })
+      disposeRoutes = registerIpcRoutes({
+        db: client.db,
+        taskQueue,
+        paths: client.paths
+      })
+
+      client.sqlite
+        .prepare("INSERT INTO stores (name, platform, status) VALUES (?, 'pdd', 'active')")
+        .run(`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}taobao`)
+      const storeId = Number(client.sqlite.prepare('SELECT id FROM stores ORDER BY id DESC LIMIT 1').pluck().get())
+
+      const sourceInsert = client.sqlite
+        .prepare(
+          `INSERT INTO source_products (store_id, source_product_id, title, raw_payload)
+           VALUES (?, 'tb-20001', '已存在商品', ?)`
+        )
+        .run(
+          storeId,
+          JSON.stringify({
+            sourcePlatform: 'taobao',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=20001'
+          })
+        )
+      const sourceProductRowId = Number(sourceInsert.lastInsertRowid)
+
+      client.sqlite
+        .prepare(
+          `INSERT INTO products (source_product_id, title, normalized_title, description, status)
+           VALUES (?, '已存在商品', NULL, NULL, 'draft')`
+        )
+        .run(sourceProductRowId)
+
+      const previewHandler = ipcHandlers.get(CAPTURE_IPC_CHANNELS.previewBatch)
+      const submitBatchHandler = ipcHandlers.get(CAPTURE_IPC_CHANNELS.submitBatch)
+      expect(previewHandler).toBeTypeOf('function')
+      expect(submitBatchHandler).toBeTypeOf('function')
+
+      const previewResult = (await previewHandler?.({}, {
+        mode: 'manual',
+        manualUrlsText: [
+          'https://item.taobao.com/item.htm?id=10001',
+          'https://item.taobao.com/item.htm?id=20001'
+        ].join('\n')
+      })) as { sessionId: string; items: Array<{ itemId: string }> }
+
+      const submitResult = await submitBatchHandler?.({}, {
+        sessionId: previewResult.sessionId,
+        duplicatePolicy: 'skip',
+        selectedItemIds: previewResult.items.map((item) => item.itemId)
+      })
+
+      expect(submitResult).toEqual(
+        expect.objectContaining({
+          queuedCount: 1,
+          skippedCount: 1,
+          failedCount: 0
+        })
+      )
+    } finally {
+      disposeRoutes?.()
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

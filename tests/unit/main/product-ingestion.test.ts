@@ -190,4 +190,125 @@ describe('captured product ingestion', () => {
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
+
+  it('reuses existing source and product rows during overwrite while respecting manual title locks', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-ingestion-overwrite-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+
+      const storeInsert = client.sqlite
+        .prepare("INSERT INTO stores (name, platform, status) VALUES ('capture-internal::taobao', 'pdd', 'active')")
+        .run()
+      const storeId = Number(storeInsert.lastInsertRowid)
+
+      const sourceInsert = client.sqlite
+        .prepare(
+          `INSERT INTO source_products (store_id, source_product_id, title, raw_payload)
+           VALUES (?, 'tb-70001', '旧来源标题', ?)`
+        )
+        .run(
+          storeId,
+          JSON.stringify({
+            sourcePlatform: 'taobao',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=70001',
+            captureTaskId: 'task-old'
+          })
+        )
+      const sourceProductRowId = Number(sourceInsert.lastInsertRowid)
+
+      client.sqlite
+        .prepare('INSERT INTO source_snapshots (source_product_id, snapshot_path) VALUES (?, ?)')
+        .run(sourceProductRowId, join(client.paths.snapshotRootPath, 'snapshot-old.html'))
+
+      const productInsert = client.sqlite
+        .prepare(
+          `INSERT INTO products (source_product_id, title, normalized_title, description, status)
+           VALUES (?, '手工锁定标题', NULL, NULL, 'draft')`
+        )
+        .run(sourceProductRowId)
+      const productId = Number(productInsert.lastInsertRowid)
+
+      client.sqlite
+        .prepare(
+          "INSERT INTO product_attributes (product_id, attribute_key, attribute_value) VALUES (?, 'manualLocks', ?)"
+        )
+        .run(productId, JSON.stringify(['title']))
+
+      const result = await ingestCapturedProduct(
+        {
+          sourcePlatform: 'taobao',
+          sourceProductId: 'tb-70001',
+          sourceUrl: 'https://item.taobao.com/item.htm?id=70001',
+          title: '覆盖后的新标题',
+          rawPayloadJson: JSON.stringify({
+            sourcePlatform: 'taobao',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=70001',
+            snapshotHtml: '<html><body>overwrite</body></html>',
+            imageUrls: []
+          })
+        },
+        {
+          db: client.db,
+          paths: client.paths,
+          overwriteTarget: {
+            sourceProductRowId,
+            productId
+          }
+        }
+      )
+
+      expect(result.sourceProductId).toBe(sourceProductRowId)
+      expect(result.productId).toBe(productId)
+
+      const counts = client.sqlite
+        .prepare(
+          `SELECT
+             (SELECT count(*) FROM source_products) AS sourceCount,
+             (SELECT count(*) FROM products) AS productCount,
+             (SELECT count(*) FROM source_snapshots WHERE source_product_id = ?) AS snapshotCount`
+        )
+        .get(sourceProductRowId) as { sourceCount: number; productCount: number; snapshotCount: number }
+
+      expect(counts).toEqual({
+        sourceCount: 1,
+        productCount: 1,
+        snapshotCount: 2
+      })
+
+      const sourceRow = client.sqlite
+        .prepare(
+          `SELECT title, raw_payload AS rawPayload
+           FROM source_products
+           WHERE id = ?`
+        )
+        .get(sourceProductRowId) as { title: string; rawPayload: string }
+      expect(sourceRow.title).toBe('覆盖后的新标题')
+
+      const productRow = client.sqlite
+        .prepare(
+          `SELECT title
+           FROM products
+           WHERE id = ?`
+        )
+        .get(productId) as { title: string }
+      expect(productRow.title).toBe('手工锁定标题')
+
+      const latestSnapshot = client.sqlite
+        .prepare(
+          `SELECT snapshot_path AS snapshotPath
+           FROM source_snapshots
+           WHERE source_product_id = ?
+           ORDER BY id DESC
+           LIMIT 1`
+        )
+        .get(sourceProductRowId) as { snapshotPath: string }
+      expect(existsSync(latestSnapshot.snapshotPath)).toBe(true)
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

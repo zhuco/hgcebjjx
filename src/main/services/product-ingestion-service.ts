@@ -1,12 +1,13 @@
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { and, eq } from 'drizzle-orm'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { products, sourceProducts, sourceSnapshots, stores } from '../db/schema'
 import type { NormalizedCapturedProduct } from '../platform/sources/base-source-adapter'
 import type { AppPaths } from '../../shared/models/app-paths'
 import { runImageDownloadTask } from '../tasks/image-download-task'
 import { INTERNAL_CAPTURE_STORE_NAME_PREFIX } from './internal-capture-store'
+import { applyPatchToProduct } from './product-update-service'
 
 interface RawPayloadShape {
   sourcePlatform?: string
@@ -22,6 +23,10 @@ interface RawPayloadShape {
 export interface IngestCapturedProductOptions {
   db: AppDatabase
   paths: AppPaths
+  overwriteTarget?: {
+    sourceProductRowId: number
+    productId?: number
+  }
 }
 
 export interface IngestCapturedProductResult {
@@ -105,6 +110,172 @@ function resolveImageUrls(rawPayload: RawPayloadShape): string[] {
   return rawPayload.imageUrls.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 }
 
+function resolveExistingProductId(
+  db: AppDatabase,
+  overwriteTarget: NonNullable<IngestCapturedProductOptions['overwriteTarget']>
+): number | undefined {
+  if (overwriteTarget.productId) {
+    return overwriteTarget.productId
+  }
+
+  const existingRows = db
+    .select({
+      id: products.id
+    })
+    .from(products)
+    .where(eq(products.sourceProductId, overwriteTarget.sourceProductRowId))
+    .orderBy(desc(products.id))
+    .limit(1)
+    .all()
+
+  return existingRows.at(0)?.id
+}
+
+function persistNewCapturedProduct(
+  tx: AppDatabase,
+  input: NormalizedCapturedProduct,
+  enrichedPayload: RawPayloadShape,
+  snapshotPath: string,
+  downloadedImagePaths: string[]
+): IngestCapturedProductResult {
+  const storeId = ensureCaptureStoreId(tx, input.sourcePlatform)
+
+  const insertedSourceRows = tx
+    .insert(sourceProducts)
+    .values({
+      storeId,
+      sourceProductId: input.sourceProductId,
+      title: input.title,
+      rawPayload: JSON.stringify(enrichedPayload)
+    })
+    .returning({
+      id: sourceProducts.id
+    })
+    .all()
+  const insertedSource = insertedSourceRows.at(0)
+  if (!insertedSource) {
+    throw new Error(`Failed to persist source product: ${input.sourceProductId}`)
+  }
+
+  tx.insert(sourceSnapshots).values({
+    sourceProductId: insertedSource.id,
+    snapshotPath
+  }).run()
+
+  const insertedProductRows = tx
+    .insert(products)
+    .values({
+      sourceProductId: insertedSource.id,
+      title: input.title,
+      normalizedTitle: null,
+      description: null,
+      status: 'draft'
+    })
+    .returning({
+      id: products.id
+    })
+    .all()
+  const insertedProduct = insertedProductRows.at(0)
+  if (!insertedProduct) {
+    throw new Error(`Failed to persist normalized product for source ${insertedSource.id}`)
+  }
+
+  return {
+    sourceProductId: insertedSource.id,
+    productId: insertedProduct.id,
+    snapshotPath,
+    downloadedImagePaths
+  }
+}
+
+function overwriteCapturedProduct(
+  tx: AppDatabase,
+  input: NormalizedCapturedProduct,
+  enrichedPayload: RawPayloadShape,
+  snapshotPath: string,
+  downloadedImagePaths: string[],
+  overwriteTarget: NonNullable<IngestCapturedProductOptions['overwriteTarget']>
+): IngestCapturedProductResult {
+  const existingSourceRow = tx
+    .select({
+      id: sourceProducts.id
+    })
+    .from(sourceProducts)
+    .where(eq(sourceProducts.id, overwriteTarget.sourceProductRowId))
+    .limit(1)
+    .all()
+    .at(0)
+
+  if (!existingSourceRow) {
+    throw new Error(`Overwrite source product not found: ${overwriteTarget.sourceProductRowId}`)
+  }
+
+  tx.update(sourceProducts)
+    .set({
+      title: input.title,
+      rawPayload: JSON.stringify(enrichedPayload),
+      capturedAt: sql`CURRENT_TIMESTAMP`
+    })
+    .where(eq(sourceProducts.id, overwriteTarget.sourceProductRowId))
+    .run()
+
+  tx.insert(sourceSnapshots)
+    .values({
+      sourceProductId: overwriteTarget.sourceProductRowId,
+      snapshotPath
+    })
+    .run()
+
+  const existingProductId = resolveExistingProductId(tx, overwriteTarget)
+  if (existingProductId) {
+    applyPatchToProduct(
+      tx,
+      existingProductId,
+      {
+        title: input.title
+      },
+      {
+        fieldSourceLabel: '采集覆盖',
+        onlyFillEmpty: false
+      }
+    )
+
+    return {
+      sourceProductId: overwriteTarget.sourceProductRowId,
+      productId: existingProductId,
+      snapshotPath,
+      downloadedImagePaths
+    }
+  }
+
+  const insertedProductRows = tx
+    .insert(products)
+    .values({
+      sourceProductId: overwriteTarget.sourceProductRowId,
+      title: input.title,
+      normalizedTitle: null,
+      description: null,
+      status: 'draft'
+    })
+    .returning({
+      id: products.id
+    })
+    .all()
+  const insertedProduct = insertedProductRows.at(0)
+  if (!insertedProduct) {
+    throw new Error(
+      `Failed to persist normalized product for overwrite source ${overwriteTarget.sourceProductRowId}`
+    )
+  }
+
+  return {
+    sourceProductId: overwriteTarget.sourceProductRowId,
+    productId: insertedProduct.id,
+    snapshotPath,
+    downloadedImagePaths
+  }
+}
+
 export async function ingestCapturedProduct(
   input: NormalizedCapturedProduct,
   options: IngestCapturedProductOptions
@@ -153,54 +324,18 @@ export async function ingestCapturedProduct(
     }
 
     return options.db.transaction((tx) => {
-      const storeId = ensureCaptureStoreId(tx, input.sourcePlatform)
-
-      const insertedSourceRows = tx
-        .insert(sourceProducts)
-        .values({
-          storeId,
-          sourceProductId: input.sourceProductId,
-          title: input.title,
-          rawPayload: JSON.stringify(enrichedPayload)
-        })
-        .returning({
-          id: sourceProducts.id
-        })
-        .all()
-      const insertedSource = insertedSourceRows.at(0)
-      if (!insertedSource) {
-        throw new Error(`Failed to persist source product: ${input.sourceProductId}`)
+      if (options.overwriteTarget) {
+        return overwriteCapturedProduct(
+          tx,
+          input,
+          enrichedPayload,
+          snapshotPath,
+          downloadedImagePaths,
+          options.overwriteTarget
+        )
       }
 
-      tx.insert(sourceSnapshots).values({
-        sourceProductId: insertedSource.id,
-        snapshotPath
-      }).run()
-
-      const insertedProductRows = tx
-        .insert(products)
-        .values({
-          sourceProductId: insertedSource.id,
-          title: input.title,
-          normalizedTitle: null,
-          description: null,
-          status: 'draft'
-        })
-        .returning({
-          id: products.id
-        })
-        .all()
-      const insertedProduct = insertedProductRows.at(0)
-      if (!insertedProduct) {
-        throw new Error(`Failed to persist normalized product for source ${insertedSource.id}`)
-      }
-
-      return {
-        sourceProductId: insertedSource.id,
-        productId: insertedProduct.id,
-        snapshotPath,
-        downloadedImagePaths
-      }
+      return persistNewCapturedProduct(tx, input, enrichedPayload, snapshotPath, downloadedImagePaths)
     })
   } catch (error) {
     cleanupArtifacts()

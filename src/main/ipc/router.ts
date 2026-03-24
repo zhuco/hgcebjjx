@@ -17,6 +17,7 @@ import {
 } from '../services/internal-capture-store'
 import { createBatchCapturePreviewService } from '../services/batch-capture/batch-capture-preview-service'
 import { createBatchCaptureSessionStore } from '../services/batch-capture/batch-capture-session-store'
+import { createBatchCaptureSubmitService } from '../services/batch-capture/batch-capture-submit-service'
 import {
   createPublishRecord,
   getPublishDetailById,
@@ -33,8 +34,10 @@ import { saveRuntimePaths } from '../bootstrap/runtime-path-config'
 import {
   CAPTURE_IPC_CHANNELS,
   type BatchCapturePreviewSession,
+  type BatchCaptureSubmitResult,
   type CaptureHistoryRecord,
   type PreviewBatchCapturePayload,
+  type SubmitBatchCapturePayload,
   type SubmitCapturePayload,
   type SubmitCaptureResult
 } from './contracts/capture'
@@ -214,6 +217,38 @@ function parsePreviewBatchCapturePayload(payload: unknown): PreviewBatchCaptureP
     mode,
     manualUrlsText,
     sourcePlatform: sourcePlatform as SourcePlatform | undefined
+  }
+}
+
+function parseSubmitBatchCapturePayload(payload: unknown): SubmitBatchCapturePayload {
+  assertObjectPayload(payload, CAPTURE_IPC_CHANNELS.submitBatch)
+  const { sessionId, duplicatePolicy, selectedItemIds } = payload as Partial<SubmitBatchCapturePayload>
+
+  if (typeof sessionId !== 'string' || !sessionId.trim()) {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.submitBatch}: sessionId is required`)
+  }
+
+  if (duplicatePolicy !== 'skip' && duplicatePolicy !== 'overwrite') {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.submitBatch}: duplicatePolicy is required`)
+  }
+
+  if (!Array.isArray(selectedItemIds)) {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.submitBatch}: selectedItemIds is required`)
+  }
+
+  const normalizedSelectedItemIds = Array.from(
+    new Set(
+      selectedItemIds
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0)
+    )
+  )
+
+  return {
+    sessionId: sessionId.trim(),
+    duplicatePolicy,
+    selectedItemIds: normalizedSelectedItemIds
   }
 }
 
@@ -475,6 +510,10 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
   const batchCapturePreviewService = createBatchCapturePreviewService({
     db,
     sessionStore: batchCaptureSessionStore
+  })
+  const batchCaptureSubmitService = createBatchCaptureSubmitService({
+    sessionStore: batchCaptureSessionStore,
+    taskQueue
   })
 
   async function requireStoreById(storeIdNumber: number, storeId: string) {
@@ -757,6 +796,14 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
     }
   )
 
+  ipcMain.handle(
+    CAPTURE_IPC_CHANNELS.submitBatch,
+    async (_event, payload: unknown): Promise<BatchCaptureSubmitResult> => {
+      const parsedPayload = parseSubmitBatchCapturePayload(payload)
+      return batchCaptureSubmitService.submit(parsedPayload)
+    }
+  )
+
   ipcMain.handle(PRODUCTS_IPC_CHANNELS.list, async () => {
     return listProductsForLibrary(db)
   })
@@ -903,6 +950,7 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submit)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.listHistory)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.previewBatch)
+    ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submitBatch)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.list)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.detail)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.update)

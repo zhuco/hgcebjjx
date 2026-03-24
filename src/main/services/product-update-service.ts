@@ -76,12 +76,12 @@ function normalizePatch(patch: ProductPatch | undefined): ProductPatch {
   }
 }
 
-interface ApplyPatchOptions {
+export interface ApplyPatchOptions {
   fieldSourceLabel: string
   onlyFillEmpty: boolean
 }
 
-function applyPatchToProduct(
+export function applyPatchToProduct(
   tx: AppDatabase,
   productId: number,
   patch: ProductPatch,

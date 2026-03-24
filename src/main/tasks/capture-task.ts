@@ -15,9 +15,15 @@ import type { TaskQueue } from './queue'
 
 export const CAPTURE_TASK_TYPE = 'capture'
 
+export interface CaptureTaskOverwriteTarget {
+  sourceProductRowId: number
+  productId?: number
+}
+
 export interface CaptureTaskPayload {
   sourceUrl: string
   sourcePlatform?: SourcePlatform
+  overwriteTarget?: CaptureTaskOverwriteTarget
 }
 
 export interface CaptureTaskExecutionResult extends IngestCapturedProductResult {
@@ -88,11 +94,22 @@ function parseCaptureTaskEntity(entityId: string): CaptureTaskPayload {
     if (payload.sourcePlatform && !['taobao', 'pdd', '1688', 'douyin'].includes(payload.sourcePlatform)) {
       throw new Error(`unsupported source platform: ${payload.sourcePlatform}`)
     }
+    if (payload.overwriteTarget !== undefined) {
+      const { sourceProductRowId, productId } = payload.overwriteTarget as Partial<CaptureTaskOverwriteTarget>
+      if (
+        !Number.isSafeInteger(sourceProductRowId) ||
+        Number(sourceProductRowId) <= 0 ||
+        (productId !== undefined && (!Number.isSafeInteger(productId) || Number(productId) <= 0))
+      ) {
+        throw new Error('overwriteTarget is invalid')
+      }
+    }
     const normalizedSourceUrl = validateSourceUrl(payload.sourceUrl.trim(), payload.sourcePlatform)
 
     return {
       sourceUrl: normalizedSourceUrl,
-      sourcePlatform: payload.sourcePlatform
+      sourcePlatform: payload.sourcePlatform,
+      overwriteTarget: payload.overwriteTarget
     }
   } catch (error) {
     throw new Error(`Invalid capture task payload: ${(error as Error).message}`)
@@ -170,7 +187,8 @@ async function runOneCaptureTask(
   }
   const ingestionResult = await ingestCapturedProduct(ingestionInput, {
     db: runtime.db,
-    paths: runtime.paths
+    paths: runtime.paths,
+    overwriteTarget: payload.overwriteTarget
   })
 
   return {
@@ -182,7 +200,10 @@ async function runOneCaptureTask(
   }
 }
 
-export async function enqueueCaptureTask(payload: CaptureTaskPayload, runtime: CaptureTaskRuntime) {
+export async function enqueueCaptureTask(
+  payload: CaptureTaskPayload,
+  runtime: Pick<CaptureTaskRuntime, 'taskQueue'>
+) {
   return runtime.taskQueue.enqueue({
     type: CAPTURE_TASK_TYPE,
     entityId: serializeCaptureTaskEntity(payload)
