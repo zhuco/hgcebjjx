@@ -8,6 +8,7 @@ import { toPersistedTask, type PublishTaskRow } from './persisted-task'
 export interface TaskQueue {
   enqueue(input: EnqueueTaskInput): Promise<PersistedTask>
   startNext(): Promise<PersistedTask | null>
+  startNextByType(taskType: string): Promise<PersistedTask | null>
   markSucceeded(taskId: string): Promise<PersistedTask>
   markFailed(taskId: string, errorMessage?: string): Promise<PersistedTask>
   cancel(taskId: string): Promise<PersistedTask>
@@ -51,6 +52,33 @@ async function requireTransitionResult(
 }
 
 export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
+  async function claimNextQueuedTask(taskType?: string): Promise<PersistedTask | null> {
+    const typeFilterSql = taskType ? sql`AND ${publishTasks.taskType} = ${taskType}` : sql``
+    const claimTypeGuardSql = taskType ? sql`AND ${publishTasks.taskType} = ${taskType}` : sql``
+
+    const claimedRows = await db
+      .update(publishTasks)
+      .set({
+        status: 'running',
+        startedAt: sql`CURRENT_TIMESTAMP`,
+        updatedAt: sql`CURRENT_TIMESTAMP`
+      })
+      .where(sql`${publishTasks.id} = (
+          SELECT ${publishTasks.id}
+          FROM ${publishTasks}
+          WHERE ${publishTasks.status} = 'queued'
+          ${typeFilterSql}
+          ORDER BY ${publishTasks.createdAt} ASC, ${publishTasks.id} ASC
+          LIMIT 1
+        )
+        AND ${publishTasks.status} = 'queued'
+        ${claimTypeGuardSql}`)
+      .returning()
+
+    const claimed = claimedRows.at(0)
+    return claimed ? toPersistedTask(claimed) : null
+  }
+
   return {
     async enqueue(input) {
       const taskId = randomUUID()
@@ -71,24 +99,11 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
     },
 
     async startNext() {
-      const claimedRows = await db
-        .update(publishTasks)
-        .set({
-          status: 'running',
-          startedAt: sql`CURRENT_TIMESTAMP`,
-          updatedAt: sql`CURRENT_TIMESTAMP`
-        })
-        .where(sql`${publishTasks.id} = (
-          SELECT ${publishTasks.id}
-          FROM ${publishTasks}
-          WHERE ${publishTasks.status} = 'queued'
-          ORDER BY ${publishTasks.createdAt} ASC, ${publishTasks.id} ASC
-          LIMIT 1
-        ) AND ${publishTasks.status} = 'queued'`)
-        .returning()
+      return claimNextQueuedTask()
+    },
 
-      const claimed = claimedRows.at(0)
-      return claimed ? toPersistedTask(claimed) : null
+    async startNextByType(taskType) {
+      return claimNextQueuedTask(taskType)
     },
 
     async markSucceeded(taskId) {

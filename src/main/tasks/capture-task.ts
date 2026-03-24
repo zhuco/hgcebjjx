@@ -143,14 +143,9 @@ export async function processCaptureQueue(
   let resolvedTarget: CaptureTaskExecutionResult | null = null
 
   for (;;) {
-    const task = await runtime.taskQueue.startNext()
+    const task = await runtime.taskQueue.startNextByType(CAPTURE_TASK_TYPE)
     if (!task) {
       break
-    }
-
-    if (task.type !== CAPTURE_TASK_TYPE) {
-      await runtime.taskQueue.markFailed(task.id, `No capture worker for task type: ${task.type}`)
-      continue
     }
 
     try {
@@ -159,6 +154,9 @@ export async function processCaptureQueue(
       await runtime.taskQueue.markSucceeded(task.id)
       if (!targetTaskId || processed.taskId === targetTaskId) {
         resolvedTarget = processed
+        if (targetTaskId) {
+          break
+        }
       }
     } catch (error) {
       await runtime.taskQueue.markFailed(task.id, (error as Error).message)

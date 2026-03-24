@@ -58,6 +58,7 @@ function createTaskQueueStub(): TaskQueue {
       throw new Error('not implemented in test')
     },
     startNext: async () => null,
+    startNextByType: async () => null,
     markSucceeded: async () => {
       throw new Error('not implemented in test')
     },
