@@ -10,7 +10,8 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit",
     "test:unit": "vitest run",
-    "test:unit:watch": "vitest"
+    "test:unit:watch": "vitest",
+    "db:generate": "drizzle-kit generate"
   },
   "keywords": [],
   "author": "",
@@ -19,6 +20,8 @@
   "dependencies": {
     "@tanstack/react-query": "^5.95.2",
     "antd": "^6.3.3",
+    "better-sqlite3": "^12.4.1",
+    "drizzle-orm": "^0.44.6",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "react-router-dom": "^7.13.2"
@@ -27,10 +30,12 @@
     "@playwright/test": "^1.58.2",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
+    "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
+    "drizzle-kit": "^0.31.7",
     "electron": "^41.0.3",
     "electron-vite": "^5.0.0",
     "jsdom": "^29.0.1",
