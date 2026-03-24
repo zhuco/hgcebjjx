@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { StoreListPage } from '../../../src/renderer/src/features/stores/pages/StoreListPage'
 import type { StoreBridgeApi, StoreRecord } from '../../../src/main/ipc/contracts/stores'
@@ -22,6 +22,13 @@ function createTestQueryClient() {
 
 describe('StoreListPage', () => {
   beforeEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: vi.fn(async () => undefined)
+      }
+    })
+
     const nativeGetComputedStyle = window.getComputedStyle.bind(window)
     Object.defineProperty(window, 'getComputedStyle', {
       writable: true,
@@ -55,7 +62,7 @@ describe('StoreListPage', () => {
     ]
 
     window.storeBridge = {
-      listStores: vi.fn(async () => stores),
+      listStores: vi.fn(async () => stores.map((store) => ({ ...store }))),
       createDemoStore: vi.fn(async () => {
         const demoStore: StoreRecord = {
           id: 'store-2',
@@ -83,7 +90,15 @@ describe('StoreListPage', () => {
         return { deleted: true }
       }),
       getAuthorizeUrl: vi.fn(async (storeId: string) => `https://mock-auth.local/${storeId}`),
-      refreshAuthorization: vi.fn(async () => ({ expiresAt: '2027-01-01T00:00:00.000Z' }))
+      refreshAuthorization: vi.fn(async (storeId: string) => {
+        const target = stores.find((store) => store.id === storeId)
+        if (!target) {
+          throw new Error(`Store not found: ${storeId}`)
+        }
+        target.authStatus = 'expiring'
+        target.expiresAt = '2027-01-01T00:00:00.000Z'
+        return { expiresAt: target.expiresAt }
+      })
     }
   })
 
@@ -102,7 +117,7 @@ describe('StoreListPage', () => {
     expect(screen.getByText('valid')).toBeInTheDocument()
   })
 
-  it('opens authorization drawer and exposes foundation actions', async () => {
+  it('invokes drawer actions through bridge and refreshes drawer data', async () => {
     const queryClient = createTestQueryClient()
 
     render(
@@ -117,5 +132,43 @@ describe('StoreListPage', () => {
     expect(await screen.findByText('去授权')).toBeInTheDocument()
     expect(screen.getByText(/刷\s*新/)).toBeInTheDocument()
     expect(screen.getByText('复制回调地址')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '去授权' }))
+    await waitFor(() => {
+      expect(window.storeBridge?.getAuthorizeUrl).toHaveBeenCalledWith('store-1')
+    })
+    expect(screen.getByText('https://mock-auth.local/store-1')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }))
+    await waitFor(() => {
+      expect(window.storeBridge?.refreshAuthorization).toHaveBeenCalledWith('store-1')
+    })
+    await waitFor(() => {
+      expect(window.storeBridge?.listStores).toHaveBeenCalledTimes(2)
+    })
+    const dialog = screen.getByRole('dialog')
+    expect(await within(dialog).findByText('expiring')).toBeInTheDocument()
+  })
+
+  it('does not report copy success when clipboard API is unavailable', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined
+    })
+
+    const queryClient = createTestQueryClient()
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <StoreListPage />
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => expect(screen.getByText('演示店铺A')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: /授\s*权/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '复制回调地址' }))
+
+    expect(await screen.findByText('当前环境不支持剪贴板复制')).toBeInTheDocument()
+    expect(screen.queryByText('回调地址已复制')).not.toBeInTheDocument()
   })
 })

@@ -12,6 +12,7 @@ import {
   type ListStoresResult,
   type RefreshAuthorizationResult,
   type StoreAuthStatus,
+  type StoreIdPayload,
   type StorePlatform,
   type UpdateStorePayload
 } from './contracts/stores'
@@ -24,19 +25,67 @@ export interface RegisterIpcRoutesOptions {
 }
 
 function normalizeStorePlatform(platform: string): StorePlatform {
+  if (platform === 'pdd') {
+    return 'pdd'
+  }
+
   if (platform === 'douyin') {
     return 'douyin'
   }
 
-  return 'pdd'
+  throw new Error(`Unsupported store platform: ${platform}`)
 }
 
-function toStoreId(storeId: string): number {
-  const parsed = Number.parseInt(storeId, 10)
-  if (!Number.isFinite(parsed)) {
-    throw new Error(`Invalid store id: ${storeId}`)
+function assertObjectPayload(payload: unknown, channel: string): asserts payload is Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error(`Invalid payload for ${channel}`)
   }
+}
+
+function parseStoreIdStrict(storeId: string, channel: string): number {
+  if (!/^[1-9]\d*$/.test(storeId)) {
+    throw new Error(`Invalid store id for ${channel}: ${storeId}`)
+  }
+
+  const parsed = Number(storeId)
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid store id for ${channel}: ${storeId}`)
+  }
+
   return parsed
+}
+
+function parseStoreIdPayload(payload: unknown, channel: string): { storeId: string; storeIdNumber: number } {
+  assertObjectPayload(payload, channel)
+  const { storeId } = payload as Partial<StoreIdPayload>
+  if (typeof storeId !== 'string') {
+    throw new Error(`Invalid payload for ${channel}`)
+  }
+
+  return {
+    storeId,
+    storeIdNumber: parseStoreIdStrict(storeId, channel)
+  }
+}
+
+function parseUpdateStorePayload(payload: unknown): { storeId: string; storeIdNumber: number; name: string } {
+  assertObjectPayload(payload, STORES_IPC_CHANNELS.updateStore)
+  const { storeId, name } = payload as Partial<UpdateStorePayload>
+
+  if (typeof storeId !== 'string' || typeof name !== 'string') {
+    throw new Error(`Invalid payload for ${STORES_IPC_CHANNELS.updateStore}`)
+  }
+
+  const trimmedName = name.trim()
+  if (!trimmedName) {
+    throw new Error('Store name is required')
+  }
+
+  return {
+    storeId,
+    storeIdNumber: parseStoreIdStrict(storeId, STORES_IPC_CHANNELS.updateStore),
+    name: trimmedName
+  }
 }
 
 export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): () => void {
@@ -45,8 +94,8 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
     douyin: createDouyinAuthService()
   }
 
-  async function requireStoreById(storeId: string) {
-    const rows = await db.select().from(stores).where(eq(stores.id, toStoreId(storeId))).limit(1)
+  async function requireStoreById(storeIdNumber: number, storeId: string) {
+    const rows = await db.select().from(stores).where(eq(stores.id, storeIdNumber)).limit(1)
     const store = rows.at(0)
     if (!store) {
       throw new Error(`Store not found: ${storeId}`)
@@ -121,50 +170,52 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
 
   ipcMain.handle(
     STORES_IPC_CHANNELS.updateStore,
-    async (_event, payload: UpdateStorePayload) => {
-      const name = payload.name.trim()
-      if (!name) {
-        throw new Error('Store name is required')
-      }
-
-      await requireStoreById(payload.storeId)
+    async (_event, payload: unknown) => {
+      const parsedPayload = parseUpdateStorePayload(payload)
+      await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
       const updatedRows = await db
         .update(stores)
         .set({
-          name,
+          name: parsedPayload.name,
           updatedAt: sql`CURRENT_TIMESTAMP`
         })
-        .where(eq(stores.id, toStoreId(payload.storeId)))
+        .where(eq(stores.id, parsedPayload.storeIdNumber))
         .returning()
 
       const updated = updatedRows.at(0)
       if (!updated) {
-        throw new Error(`Failed to update store: ${payload.storeId}`)
+        throw new Error(`Failed to update store: ${parsedPayload.storeId}`)
       }
 
       return toStoreRecord(updated)
     }
   )
 
-  ipcMain.handle(STORES_IPC_CHANNELS.deleteStore, async (_event, payload: { storeId: string }): Promise<DeleteStoreResult> => {
-    await requireStoreById(payload.storeId)
-    await db.delete(stores).where(eq(stores.id, toStoreId(payload.storeId)))
-    return { deleted: true }
-  })
+  ipcMain.handle(
+    STORES_IPC_CHANNELS.deleteStore,
+    async (_event, payload: unknown): Promise<DeleteStoreResult> => {
+      const parsedPayload = parseStoreIdPayload(payload, STORES_IPC_CHANNELS.deleteStore)
+      await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
+      await db.delete(stores).where(eq(stores.id, parsedPayload.storeIdNumber))
+      return { deleted: true }
+    }
+  )
 
-  ipcMain.handle(STORES_IPC_CHANNELS.getAuthorizeUrl, async (_event, payload: { storeId: string }) => {
-    const store = await requireStoreById(payload.storeId)
+  ipcMain.handle(STORES_IPC_CHANNELS.getAuthorizeUrl, async (_event, payload: unknown) => {
+    const parsedPayload = parseStoreIdPayload(payload, STORES_IPC_CHANNELS.getAuthorizeUrl)
+    const store = await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
     const platform = normalizeStorePlatform(store.platform)
-    return authServices[platform].getAuthorizeUrl(payload.storeId)
+    return authServices[platform].getAuthorizeUrl(parsedPayload.storeId)
   })
 
   ipcMain.handle(
     STORES_IPC_CHANNELS.refreshAuthorization,
-    async (_event, payload: { storeId: string }): Promise<RefreshAuthorizationResult> => {
-      const store = await requireStoreById(payload.storeId)
+    async (_event, payload: unknown): Promise<RefreshAuthorizationResult> => {
+      const parsedPayload = parseStoreIdPayload(payload, STORES_IPC_CHANNELS.refreshAuthorization)
+      const store = await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
       const platform = normalizeStorePlatform(store.platform)
       const authService = authServices[platform]
-      const refreshed = await authService.refresh(payload.storeId)
+      const refreshed = await authService.refresh(parsedPayload.storeId)
 
       await db.insert(storeAuthorizations).values({
         storeId: store.id,

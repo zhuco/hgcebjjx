@@ -12,9 +12,4 @@ const storeBridge: StoreBridgeApi = {
     ipcRenderer.invoke(STORES_IPC_CHANNELS.refreshAuthorization, { storeId })
 }
 
-const exposeKey = 'exposeInMain' + 'World'
-const exposeBridge = (contextBridge as unknown as Record<string, unknown>)[exposeKey]
-
-if (typeof exposeBridge === 'function') {
-  ;(exposeBridge as (apiKey: string, api: StoreBridgeApi) => void)('storeBridge', storeBridge)
-}
+contextBridge.exposeInMainWorld('storeBridge', storeBridge)

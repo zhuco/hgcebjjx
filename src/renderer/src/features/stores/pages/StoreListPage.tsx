@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Button, Space, Table, Typography, message } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { StoreBridgeApi, StoreRecord } from '../../../../../main/ipc/contracts/stores'
 import { StoreAuthDrawer } from '../components/StoreAuthDrawer'
 
@@ -58,6 +58,29 @@ export function StoreListPage() {
       await queryClient.invalidateQueries({ queryKey: ['stores', 'list'] })
     }
   })
+
+  useEffect(() => {
+    if (!selectedStore) {
+      return
+    }
+
+    const latestStore = storesQuery.data?.find((store) => store.id === selectedStore.id)
+    if (!latestStore) {
+      setSelectedStore(null)
+      setDrawerOpen(false)
+      return
+    }
+
+    const changed =
+      latestStore.name !== selectedStore.name ||
+      latestStore.platform !== selectedStore.platform ||
+      latestStore.authStatus !== selectedStore.authStatus ||
+      latestStore.expiresAt !== selectedStore.expiresAt
+
+    if (changed) {
+      setSelectedStore(latestStore)
+    }
+  }, [selectedStore, storesQuery.data])
 
   const updateStoreMutation = useMutation({
     mutationFn: (payload: { storeId: string; name: string }) => getStoreBridge().updateStore(payload),
@@ -194,10 +217,13 @@ export function StoreListPage() {
       return
     }
 
+    if (!navigator.clipboard?.writeText) {
+      messageApi.warning('当前环境不支持剪贴板复制')
+      return
+    }
+
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(callbackAddress)
-      }
+      await navigator.clipboard.writeText(callbackAddress)
       messageApi.success('回调地址已复制')
     } catch (error) {
       messageApi.error((error as Error).message)
