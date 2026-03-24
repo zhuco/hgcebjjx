@@ -143,4 +143,43 @@ describe('capture IPC registration path', () => {
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
+
+  it('registers previewBatch handler and returns a parsed listing preview session', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-capture-ipc-preview-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+    let disposeRoutes: (() => void) | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      const taskQueue = createTaskQueue({ db: client.db })
+      disposeRoutes = registerIpcRoutes({
+        db: client.db,
+        taskQueue,
+        paths: client.paths
+      })
+
+      const previewHandler = ipcHandlers.get(CAPTURE_IPC_CHANNELS.previewBatch)
+      expect(previewHandler).toBeTypeOf('function')
+
+      const previewResult = await previewHandler?.({}, {
+        mode: 'listing',
+        sourcePlatform: 'taobao',
+        listingUrl: 'https://s.taobao.com/search?q=%E8%BF%90%E5%8A%A8%E9%9E%8B',
+        pageLimit: 2
+      })
+
+      expect(previewResult).toEqual(
+        expect.objectContaining({
+          status: 'parsed',
+          mode: 'listing',
+          totalCount: 2
+        })
+      )
+    } finally {
+      disposeRoutes?.()
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

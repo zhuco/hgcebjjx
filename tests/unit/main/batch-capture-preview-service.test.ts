@@ -132,4 +132,38 @@ describe('batch capture preview service', () => {
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
+
+  it('builds a listing preview session from discovered detail urls', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-batch-preview-listing-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      const previewService = createBatchCapturePreviewService({
+        db: client.db,
+        sessionStore: createBatchCaptureSessionStore()
+      })
+
+      const result = await previewService.preview({
+        mode: 'listing',
+        sourcePlatform: 'taobao',
+        listingUrl: 'https://s.taobao.com/search?q=%E8%BF%90%E5%8A%A8%E9%9E%8B',
+        pageLimit: 3
+      })
+
+      expect(result.status).toBe('parsed')
+      expect(result.mode).toBe('listing')
+      expect(result.totalCount).toBe(3)
+      expect(result.newCount).toBe(3)
+      expect(result.items.map((item) => item.sourceExternalId)).toEqual([
+        'tb-10001',
+        'tb-10002',
+        'tb-10003'
+      ])
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

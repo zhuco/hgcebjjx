@@ -15,6 +15,8 @@ import {
   INTERNAL_CAPTURE_STORE_NAME_PREFIX,
   isInternalCaptureStoreName
 } from '../services/internal-capture-store'
+import { createBatchCapturePreviewService } from '../services/batch-capture/batch-capture-preview-service'
+import { createBatchCaptureSessionStore } from '../services/batch-capture/batch-capture-session-store'
 import {
   createPublishRecord,
   getPublishDetailById,
@@ -30,7 +32,9 @@ import type { TaskQueue } from '../tasks/queue'
 import { saveRuntimePaths } from '../bootstrap/runtime-path-config'
 import {
   CAPTURE_IPC_CHANNELS,
+  type BatchCapturePreviewSession,
   type CaptureHistoryRecord,
+  type PreviewBatchCapturePayload,
   type SubmitCapturePayload,
   type SubmitCaptureResult
 } from './contracts/capture'
@@ -156,6 +160,59 @@ function parseSubmitCapturePayload(payload: unknown): SubmitCapturePayload {
 
   return {
     sourceUrl: sourceUrl.trim(),
+    sourcePlatform: sourcePlatform as SourcePlatform | undefined
+  }
+}
+
+function parsePreviewBatchCapturePayload(payload: unknown): PreviewBatchCapturePayload {
+  assertObjectPayload(payload, CAPTURE_IPC_CHANNELS.previewBatch)
+  const {
+    mode,
+    listingUrl,
+    manualUrlsText,
+    sourcePlatform,
+    pageLimit
+  } = payload as Partial<PreviewBatchCapturePayload>
+
+  if (mode !== 'listing' && mode !== 'manual') {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.previewBatch}: mode is required`)
+  }
+
+  if (sourcePlatform && !['taobao', 'pdd', '1688', 'douyin'].includes(sourcePlatform)) {
+    throw new Error(
+      `Invalid payload for ${CAPTURE_IPC_CHANNELS.previewBatch}: unsupported sourcePlatform`
+    )
+  }
+
+  if (mode === 'listing') {
+    if (typeof listingUrl !== 'string' || !listingUrl.trim()) {
+      throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.previewBatch}: listingUrl is required`)
+    }
+
+    if (
+      pageLimit !== undefined &&
+      (!Number.isInteger(pageLimit) || !Number.isFinite(pageLimit) || pageLimit <= 0)
+    ) {
+      throw new Error(
+        `Invalid payload for ${CAPTURE_IPC_CHANNELS.previewBatch}: pageLimit must be a positive integer`
+      )
+    }
+
+    return {
+      mode,
+      listingUrl: listingUrl.trim(),
+      sourcePlatform: sourcePlatform as SourcePlatform | undefined,
+      pageLimit: pageLimit ?? 1
+    }
+  }
+
+  if (typeof manualUrlsText !== 'string') {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.previewBatch}: manualUrlsText is required`)
+  }
+
+  return {
+    mode,
+    manualUrlsText,
     sourcePlatform: sourcePlatform as SourcePlatform | undefined
   }
 }
@@ -414,6 +471,11 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
     pdd: createPddAuthService(),
     douyin: createDouyinAuthService()
   }
+  const batchCaptureSessionStore = createBatchCaptureSessionStore()
+  const batchCapturePreviewService = createBatchCapturePreviewService({
+    db,
+    sessionStore: batchCaptureSessionStore
+  })
 
   async function requireStoreById(storeIdNumber: number, storeId: string) {
     const rows = await db.select().from(stores).where(eq(stores.id, storeIdNumber)).limit(1)
@@ -687,6 +749,14 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
     return listCaptureHistory(db)
   })
 
+  ipcMain.handle(
+    CAPTURE_IPC_CHANNELS.previewBatch,
+    async (_event, payload: unknown): Promise<BatchCapturePreviewSession> => {
+      const parsedPayload = parsePreviewBatchCapturePayload(payload)
+      return batchCapturePreviewService.preview(parsedPayload)
+    }
+  )
+
   ipcMain.handle(PRODUCTS_IPC_CHANNELS.list, async () => {
     return listProductsForLibrary(db)
   })
@@ -832,6 +902,7 @@ export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: Re
     ipcMain.removeHandler(SETTINGS_IPC_CHANNELS.backupManifest)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submit)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.listHistory)
+    ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.previewBatch)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.list)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.detail)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.update)
