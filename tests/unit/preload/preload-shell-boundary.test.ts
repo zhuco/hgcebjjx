@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../../../src/main/ipc/contracts/capture'
+import { PRODUCTS_IPC_CHANNELS, type ProductBridgeApi } from '../../../src/main/ipc/contracts/products'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../../../src/main/ipc/contracts/stores'
 
 const { exposeInMainWorldMock, invokeMock } = vi.hoisted(() => {
@@ -28,7 +29,7 @@ describe('preload shell boundary', () => {
 
     await import('../../../src/preload/index')
 
-    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(2)
+    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(3)
 
     const storeBridgeCall = exposeInMainWorldMock.mock.calls.find(
       (call) => call[0] === 'storeBridge'
@@ -58,6 +59,20 @@ describe('preload shell boundary', () => {
     )
     const captureBridge = captureBridgeCall?.[1] as CaptureBridgeApi
 
+    const productBridgeCall = exposeInMainWorldMock.mock.calls.find(
+      (call) => call[0] === 'productBridge'
+    ) as [string, ProductBridgeApi] | undefined
+    expect(productBridgeCall).toBeDefined()
+    expect(productBridgeCall?.[1]).toEqual(
+      expect.objectContaining({
+        listProducts: expect.any(Function),
+        getProductDetail: expect.any(Function),
+        updateProduct: expect.any(Function),
+        batchUpdateProducts: expect.any(Function)
+      })
+    )
+    const productBridge = productBridgeCall?.[1] as ProductBridgeApi
+
     await storeBridge.listStores()
     await storeBridge.createDemoStore()
     await storeBridge.updateStore({ storeId: '1', name: 'test' })
@@ -66,6 +81,18 @@ describe('preload shell boundary', () => {
     await storeBridge.refreshAuthorization('1')
     await captureBridge.submitCapture({ sourceUrl: 'https://item.taobao.com/item.htm?id=1' })
     await captureBridge.listCaptureHistory()
+    await productBridge.listProducts()
+    await productBridge.getProductDetail('1')
+    await productBridge.updateProduct({
+      productId: '1',
+      patch: {
+        title: '测试商品'
+      }
+    })
+    await productBridge.batchUpdateProducts({
+      productIds: ['1'],
+      rerunPrecheck: true
+    })
 
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.list)
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.createDemoStore)
@@ -86,5 +113,19 @@ describe('preload shell boundary', () => {
       sourceUrl: 'https://item.taobao.com/item.htm?id=1'
     })
     expect(invokeMock).toHaveBeenCalledWith(CAPTURE_IPC_CHANNELS.listHistory)
+    expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.list)
+    expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.detail, {
+      productId: '1'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.update, {
+      productId: '1',
+      patch: {
+        title: '测试商品'
+      }
+    })
+    expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.batchUpdate, {
+      productIds: ['1'],
+      rerunPrecheck: true
+    })
   })
 })

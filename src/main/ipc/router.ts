@@ -4,24 +4,35 @@ import type { AppDatabase } from '../db/client'
 import { storeAuthorizations, stores } from '../db/schema'
 import type { SourcePlatform } from '../platform/sources/base-source-adapter'
 import { createDouyinAuthService } from '../platform/targets/douyin/douyin-auth-service'
-import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
 import type { TargetAuthService } from '../platform/targets/base-target-adapter'
+import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
 import { encryptToken } from '../security/safe-storage'
 import {
   INTERNAL_CAPTURE_STORE_NAME_PREFIX,
   isInternalCaptureStoreName
 } from '../services/internal-capture-store'
+import { getProductDetailById, listProductsForLibrary } from '../services/product-query-service'
+import { batchUpdateProducts, updateProduct } from '../services/product-update-service'
 import {
   captureFromSourceUrl,
   listCaptureHistory,
   type CaptureTaskPayload
 } from '../tasks/capture-task'
+import type { TaskQueue } from '../tasks/queue'
+import type { AppPaths } from '../../shared/models/app-paths'
 import {
   CAPTURE_IPC_CHANNELS,
   type CaptureHistoryRecord,
   type SubmitCapturePayload,
   type SubmitCaptureResult
 } from './contracts/capture'
+import {
+  PRODUCTS_IPC_CHANNELS,
+  type BatchUpdateProductsPayload,
+  type ProductIdPayload,
+  type ProductPatch,
+  type UpdateProductPayload
+} from './contracts/products'
 import {
   STORES_IPC_CHANNELS,
   type DeleteStoreResult,
@@ -33,8 +44,6 @@ import {
   type UpdateStorePayload
 } from './contracts/stores'
 import { TASKS_IPC_CHANNELS, type ListTasksQuery } from './contracts/tasks'
-import type { TaskQueue } from '../tasks/queue'
-import type { AppPaths } from '../../shared/models/app-paths'
 
 export interface RegisterIpcRoutesOptions {
   taskQueue: TaskQueue
@@ -98,6 +107,7 @@ function parseUpdateStorePayload(payload: unknown): { storeId: string; storeIdNu
   if (!trimmedName) {
     throw new Error('Store name is required')
   }
+
   if (isInternalCaptureStoreName(trimmedName)) {
     throw new Error('Store name uses reserved internal prefix')
   }
@@ -127,6 +137,105 @@ function parseSubmitCapturePayload(payload: unknown): SubmitCapturePayload {
   }
 }
 
+function parseProductIdStrict(productId: string, channel: string): string {
+  const normalized = productId.trim()
+  if (!/^[1-9]\d*$/.test(normalized)) {
+    throw new Error(`Invalid product id for ${channel}: ${productId}`)
+  }
+
+  return normalized
+}
+
+function parseProductIdPayload(payload: unknown, channel: string): ProductIdPayload {
+  assertObjectPayload(payload, channel)
+  const rawPayload = payload as Partial<ProductIdPayload>
+
+  if (typeof rawPayload.productId !== 'string') {
+    throw new Error(`Invalid payload for ${channel}: productId is required`)
+  }
+
+  return {
+    productId: parseProductIdStrict(rawPayload.productId, channel)
+  }
+}
+
+function parseProductPatch(payload: unknown, channel: string): ProductPatch {
+  assertObjectPayload(payload, channel)
+  const rawPatch = payload as Partial<ProductPatch>
+  const normalizedPatch: ProductPatch = {}
+
+  if (typeof rawPatch.title === 'string' && rawPatch.title.trim()) {
+    normalizedPatch.title = rawPatch.title.trim()
+  }
+
+  if (typeof rawPatch.brand === 'string' && rawPatch.brand.trim()) {
+    normalizedPatch.brand = rawPatch.brand.trim()
+  }
+
+  if (typeof rawPatch.targetCategoryId === 'string' && rawPatch.targetCategoryId.trim()) {
+    normalizedPatch.targetCategoryId = rawPatch.targetCategoryId.trim()
+  }
+
+  if (rawPatch.manualLocks !== undefined) {
+    if (!Array.isArray(rawPatch.manualLocks)) {
+      throw new Error(`Invalid payload for ${channel}: manualLocks must be string[]`)
+    }
+
+    const deduped = Array.from(
+      new Set(
+        rawPatch.manualLocks
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
+      )
+    )
+    normalizedPatch.manualLocks = deduped
+  }
+
+  return normalizedPatch
+}
+
+function parseUpdateProductPayload(payload: unknown): UpdateProductPayload {
+  assertObjectPayload(payload, PRODUCTS_IPC_CHANNELS.update)
+  const rawPayload = payload as Partial<UpdateProductPayload>
+
+  if (typeof rawPayload.productId !== 'string') {
+    throw new Error(`Invalid payload for ${PRODUCTS_IPC_CHANNELS.update}: productId is required`)
+  }
+
+  const patch = parseProductPatch(rawPayload.patch ?? {}, PRODUCTS_IPC_CHANNELS.update)
+
+  return {
+    productId: parseProductIdStrict(rawPayload.productId, PRODUCTS_IPC_CHANNELS.update),
+    patch,
+    onlyFillEmpty: rawPayload.onlyFillEmpty === true
+  }
+}
+
+function parseBatchUpdateProductsPayload(payload: unknown): BatchUpdateProductsPayload {
+  assertObjectPayload(payload, PRODUCTS_IPC_CHANNELS.batchUpdate)
+  const rawPayload = payload as Partial<BatchUpdateProductsPayload>
+
+  if (!Array.isArray(rawPayload.productIds)) {
+    throw new Error(`Invalid payload for ${PRODUCTS_IPC_CHANNELS.batchUpdate}: productIds is required`)
+  }
+
+  const normalizedProductIds = Array.from(
+    new Set(
+      rawPayload.productIds
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => parseProductIdStrict(item, PRODUCTS_IPC_CHANNELS.batchUpdate))
+    )
+  )
+
+  return {
+    productIds: normalizedProductIds,
+    patch: parseProductPatch(rawPayload.patch ?? {}, PRODUCTS_IPC_CHANNELS.batchUpdate),
+    onlyFillEmpty: rawPayload.onlyFillEmpty === true,
+    rerunPrecheck: rawPayload.rerunPrecheck === true
+  }
+}
+
 export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOptions): () => void {
   const authServices: Record<StorePlatform, TargetAuthService> = {
     pdd: createPddAuthService(),
@@ -139,6 +248,7 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     if (!store || isInternalCaptureStoreName(store.name)) {
       throw new Error(`Store not found: ${storeId}`)
     }
+
     return store
   }
 
@@ -169,6 +279,7 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
       .from(stores)
       .where(sql`lower(${stores.name}) NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
       .orderBy(desc(stores.createdAt))
+
     return Promise.all(storeRows.map((storeRow) => toStoreRecord(storeRow)))
   }
 
@@ -203,6 +314,26 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
 
   ipcMain.handle(CAPTURE_IPC_CHANNELS.listHistory, async (): Promise<CaptureHistoryRecord[]> => {
     return listCaptureHistory(db)
+  })
+
+  ipcMain.handle(PRODUCTS_IPC_CHANNELS.list, async () => {
+    return listProductsForLibrary(db)
+  })
+
+  ipcMain.handle(PRODUCTS_IPC_CHANNELS.detail, async (_event, payload: unknown) => {
+    const parsedPayload = parseProductIdPayload(payload, PRODUCTS_IPC_CHANNELS.detail)
+    return getProductDetailById(db, parsedPayload.productId)
+  })
+
+  ipcMain.handle(PRODUCTS_IPC_CHANNELS.update, async (_event, payload: unknown) => {
+    const parsedPayload = parseUpdateProductPayload(payload)
+    const updated = await updateProduct(db, parsedPayload)
+    return getProductDetailById(db, updated.productId)
+  })
+
+  ipcMain.handle(PRODUCTS_IPC_CHANNELS.batchUpdate, async (_event, payload: unknown) => {
+    const parsedPayload = parseBatchUpdateProductsPayload(payload)
+    return batchUpdateProducts(db, parsedPayload)
   })
 
   ipcMain.handle(STORES_IPC_CHANNELS.list, async () => {
@@ -243,28 +374,25 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     return toStoreRecord(inserted)
   })
 
-  ipcMain.handle(
-    STORES_IPC_CHANNELS.updateStore,
-    async (_event, payload: unknown) => {
-      const parsedPayload = parseUpdateStorePayload(payload)
-      await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
-      const updatedRows = await db
-        .update(stores)
-        .set({
-          name: parsedPayload.name,
-          updatedAt: sql`CURRENT_TIMESTAMP`
-        })
-        .where(eq(stores.id, parsedPayload.storeIdNumber))
-        .returning()
+  ipcMain.handle(STORES_IPC_CHANNELS.updateStore, async (_event, payload: unknown) => {
+    const parsedPayload = parseUpdateStorePayload(payload)
+    await requireStoreById(parsedPayload.storeIdNumber, parsedPayload.storeId)
+    const updatedRows = await db
+      .update(stores)
+      .set({
+        name: parsedPayload.name,
+        updatedAt: sql`CURRENT_TIMESTAMP`
+      })
+      .where(eq(stores.id, parsedPayload.storeIdNumber))
+      .returning()
 
-      const updated = updatedRows.at(0)
-      if (!updated) {
-        throw new Error(`Failed to update store: ${parsedPayload.storeId}`)
-      }
-
-      return toStoreRecord(updated)
+    const updated = updatedRows.at(0)
+    if (!updated) {
+      throw new Error(`Failed to update store: ${parsedPayload.storeId}`)
     }
-  )
+
+    return toStoreRecord(updated)
+  })
 
   ipcMain.handle(
     STORES_IPC_CHANNELS.deleteStore,
@@ -308,6 +436,10 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     ipcMain.removeHandler(TASKS_IPC_CHANNELS.list)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submit)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.listHistory)
+    ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.list)
+    ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.detail)
+    ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.update)
+    ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.batchUpdate)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.list)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.createDemoStore)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.updateStore)
