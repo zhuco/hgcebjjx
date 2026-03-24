@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { publishTasks } from '../db/schema/publish'
 import type { EnqueueTaskInput, PersistedTask, TaskStatus } from './types'
+import { toPersistedTask, type PublishTaskRow } from './persisted-task'
 
 export interface TaskQueue {
   enqueue(input: EnqueueTaskInput): Promise<PersistedTask>
@@ -17,27 +18,36 @@ export interface CreateTaskQueueOptions {
   db: AppDatabase
 }
 
-type PublishTaskRow = typeof publishTasks.$inferSelect
-
-function toPersistedTask(row: PublishTaskRow): PersistedTask {
-  return {
-    id: row.id,
-    type: row.taskType,
-    entityId: row.entityId,
-    status: row.status as TaskStatus,
-    retryCount: row.retryCount,
-    lastError: row.lastError ?? null,
-    startedAt: row.startedAt ?? null,
-    completedAt: row.completedAt ?? null,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt
-  }
-}
-
 async function getTaskById(db: AppDatabase, taskId: string): Promise<PersistedTask | null> {
   const rows = await db.select().from(publishTasks).where(eq(publishTasks.id, taskId)).limit(1)
   const row = rows.at(0)
   return row ? toPersistedTask(row) : null
+}
+
+function formatAllowedStates(states: TaskStatus[]): string {
+  return states.join(', ')
+}
+
+async function requireTransitionResult(
+  db: AppDatabase,
+  updatedRows: PublishTaskRow[],
+  taskId: string,
+  action: string,
+  allowedFrom: TaskStatus[]
+): Promise<PersistedTask> {
+  const updated = updatedRows.at(0)
+  if (updated) {
+    return toPersistedTask(updated)
+  }
+
+  const current = await getTaskById(db, taskId)
+  if (!current) {
+    throw new Error(`Task not found: ${taskId}`)
+  }
+
+  throw new Error(
+    `Invalid task transition: cannot ${action} task ${taskId} from "${current.status}" (allowed: ${formatAllowedStates(allowedFrom)})`
+  )
 }
 
 export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
@@ -61,36 +71,28 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
     },
 
     async startNext() {
-      const nextRows = await db
-        .select()
-        .from(publishTasks)
-        .where(eq(publishTasks.status, 'queued'))
-        .orderBy(asc(publishTasks.createdAt))
-        .limit(1)
-      const next = nextRows.at(0)
-      if (!next) {
-        return null
-      }
-
-      await db
+      const claimedRows = await db
         .update(publishTasks)
         .set({
           status: 'running',
           startedAt: sql`CURRENT_TIMESTAMP`,
           updatedAt: sql`CURRENT_TIMESTAMP`
         })
-        .where(and(eq(publishTasks.id, next.id), eq(publishTasks.status, 'queued')))
+        .where(sql`${publishTasks.id} = (
+          SELECT ${publishTasks.id}
+          FROM ${publishTasks}
+          WHERE ${publishTasks.status} = 'queued'
+          ORDER BY ${publishTasks.createdAt} ASC, ${publishTasks.id} ASC
+          LIMIT 1
+        ) AND ${publishTasks.status} = 'queued'`)
+        .returning()
 
-      const started = await getTaskById(db, next.id)
-      if (!started || started.status !== 'running') {
-        return null
-      }
-
-      return started
+      const claimed = claimedRows.at(0)
+      return claimed ? toPersistedTask(claimed) : null
     },
 
     async markSucceeded(taskId) {
-      await db
+      const updatedRows = await db
         .update(publishTasks)
         .set({
           status: 'succeeded',
@@ -98,18 +100,14 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
           lastError: null,
           updatedAt: sql`CURRENT_TIMESTAMP`
         })
-        .where(eq(publishTasks.id, taskId))
+        .where(and(eq(publishTasks.id, taskId), eq(publishTasks.status, 'running')))
+        .returning()
 
-      const updated = await getTaskById(db, taskId)
-      if (!updated) {
-        throw new Error(`Task not found: ${taskId}`)
-      }
-
-      return updated
+      return requireTransitionResult(db, updatedRows, taskId, 'mark as succeeded', ['running'])
     },
 
     async markFailed(taskId, errorMessage) {
-      await db
+      const updatedRows = await db
         .update(publishTasks)
         .set({
           status: 'failed',
@@ -118,32 +116,25 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
           lastError: errorMessage ?? null,
           updatedAt: sql`CURRENT_TIMESTAMP`
         })
-        .where(eq(publishTasks.id, taskId))
+        .where(and(eq(publishTasks.id, taskId), eq(publishTasks.status, 'running')))
+        .returning()
 
-      const updated = await getTaskById(db, taskId)
-      if (!updated) {
-        throw new Error(`Task not found: ${taskId}`)
-      }
-
-      return updated
+      return requireTransitionResult(db, updatedRows, taskId, 'mark as failed', ['running'])
     },
 
     async cancel(taskId) {
-      await db
+      const allowedFrom: TaskStatus[] = ['queued', 'running']
+      const updatedRows = await db
         .update(publishTasks)
         .set({
           status: 'paused',
           completedAt: sql`CURRENT_TIMESTAMP`,
           updatedAt: sql`CURRENT_TIMESTAMP`
         })
-        .where(eq(publishTasks.id, taskId))
+        .where(and(eq(publishTasks.id, taskId), inArray(publishTasks.status, allowedFrom)))
+        .returning()
 
-      const updated = await getTaskById(db, taskId)
-      if (!updated) {
-        throw new Error(`Task not found: ${taskId}`)
-      }
-
-      return updated
+      return requireTransitionResult(db, updatedRows, taskId, 'cancel', allowedFrom)
     },
 
     async list(status) {
@@ -161,4 +152,3 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
     }
   }
 }
-

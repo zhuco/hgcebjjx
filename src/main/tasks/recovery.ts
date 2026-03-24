@@ -2,27 +2,11 @@ import { asc, eq, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { publishTasks } from '../db/schema/publish'
 import type { PersistedTask, TaskStatus } from './types'
+import { toPersistedTask } from './persisted-task'
 
 export interface RecoverInterruptedTasksOptions {
   db: AppDatabase
   maxRetryCount?: number
-}
-
-type PublishTaskRow = typeof publishTasks.$inferSelect
-
-function toPersistedTask(row: PublishTaskRow): PersistedTask {
-  return {
-    id: row.id,
-    type: row.taskType,
-    entityId: row.entityId,
-    status: row.status as TaskStatus,
-    retryCount: row.retryCount,
-    lastError: row.lastError ?? null,
-    startedAt: row.startedAt ?? null,
-    completedAt: row.completedAt ?? null,
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt
-  }
 }
 
 export async function recoverInterruptedTasks({
@@ -45,6 +29,7 @@ export async function recoverInterruptedTasks({
       .set({
         status: nextStatus,
         retryCount: sql`${publishTasks.retryCount} + 1`,
+        startedAt: nextStatus === 'queued' ? null : task.startedAt,
         completedAt: nextStatus === 'failed' ? sql`CURRENT_TIMESTAMP` : null,
         updatedAt: sql`CURRENT_TIMESTAMP`,
         lastError: nextStatus === 'failed' ? 'Task exhausted retries after app restart recovery' : task.lastError
@@ -60,4 +45,3 @@ export async function recoverInterruptedTasks({
 
   return recovered
 }
-

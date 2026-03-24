@@ -12,22 +12,38 @@ let appDatabase: AppDatabaseConnection | null = null
 let taskQueue: TaskQueue | null = null
 let disposeIpcRoutes: (() => void) | null = null
 
-app.whenReady().then(async () => {
-  const migrationsFolder = join(process.cwd(), 'drizzle')
-  appDatabase = openAppDatabase(app.getPath('userData'), { migrationsFolder })
-  taskQueue = createTaskQueue({ db: appDatabase.db })
-  const recovered = await recoverInterruptedTasks({ db: appDatabase.db })
-  console.info(`任务恢复完成，恢复 ${recovered.length} 个任务`)
-  disposeIpcRoutes = registerIpcRoutes({ taskQueue })
+function cleanupResources() {
+  disposeIpcRoutes?.()
+  disposeIpcRoutes = null
 
-  mainWindow = createMainWindow()
+  appDatabase?.sqlite.close()
+  appDatabase = null
+  taskQueue = null
+}
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createMainWindow()
-    }
+app.whenReady()
+  .then(async () => {
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    appDatabase = openAppDatabase(app.getPath('userData'), { migrationsFolder })
+    taskQueue = createTaskQueue({ db: appDatabase.db })
+
+    const recovered = await recoverInterruptedTasks({ db: appDatabase.db })
+    console.info(`任务恢复完成，恢复 ${recovered.length} 个任务`)
+
+    disposeIpcRoutes = registerIpcRoutes({ taskQueue })
+    mainWindow = createMainWindow()
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        mainWindow = createMainWindow()
+      }
+    })
   })
-})
+  .catch((error: unknown) => {
+    console.error('Main process startup failed', error)
+    cleanupResources()
+    app.quit()
+  })
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
@@ -37,10 +53,6 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
-  disposeIpcRoutes?.()
-  disposeIpcRoutes = null
-
-  appDatabase?.sqlite.close()
-  appDatabase = null
-  taskQueue = null
+  cleanupResources()
 })
+

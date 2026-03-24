@@ -47,6 +47,31 @@ describe('migration upgrade', () => {
       writeFileSync(join(legacyMigrationsFolder, '0000_medical_hammerhead.sql'), LEGACY_BASELINE_SQL, 'utf8')
 
       client = openAppDatabase(rootDir, { migrationsFolder: legacyMigrationsFolder })
+      client.sqlite
+        .prepare(
+          `
+          INSERT INTO publish_tasks (publish_product_id, task_type, status, retry_count, last_error, scheduled_at, executed_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `
+        )
+        .run(42, 'capture', 'pending', 2, null, '2026-03-01 10:00:00', '2026-03-01 10:05:00', '2026-03-01 10:00:00')
+      client.sqlite
+        .prepare(
+          `
+          INSERT INTO publish_tasks (publish_product_id, task_type, status, retry_count, last_error, scheduled_at, executed_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `
+        )
+        .run(
+          99,
+          'publish',
+          'succeeded',
+          1,
+          'legacy warning',
+          '2026-03-01 11:00:00',
+          '2026-03-01 11:20:00',
+          '2026-03-01 11:00:00'
+        )
       client.sqlite.close()
       client = null
 
@@ -64,6 +89,54 @@ describe('migration upgrade', () => {
       expect(columnNames).not.toContain('publish_product_id')
       expect(columnNames).not.toContain('scheduled_at')
       expect(columnNames).not.toContain('executed_at')
+
+      const rows = client.sqlite
+        .prepare(
+          `
+          SELECT id, task_type AS taskType, entity_id AS entityId, status, retry_count AS retryCount, last_error AS lastError,
+                 started_at AS startedAt, completed_at AS completedAt, created_at AS createdAt, updated_at AS updatedAt
+          FROM publish_tasks
+          ORDER BY CAST(id AS INTEGER)
+        `
+        )
+        .all() as Array<{
+        id: string
+        taskType: string
+        entityId: string
+        status: string
+        retryCount: number
+        lastError: string | null
+        startedAt: string | null
+        completedAt: string | null
+        createdAt: string
+        updatedAt: string
+      }>
+
+      expect(rows).toHaveLength(2)
+      expect(rows[0]).toEqual({
+        id: '1',
+        taskType: 'capture',
+        entityId: '42',
+        status: 'queued',
+        retryCount: 2,
+        lastError: null,
+        startedAt: '2026-03-01 10:05:00',
+        completedAt: null,
+        createdAt: '2026-03-01 10:00:00',
+        updatedAt: '2026-03-01 10:00:00'
+      })
+      expect(rows[1]).toEqual({
+        id: '2',
+        taskType: 'publish',
+        entityId: '99',
+        status: 'succeeded',
+        retryCount: 1,
+        lastError: 'legacy warning',
+        startedAt: '2026-03-01 11:20:00',
+        completedAt: '2026-03-01 11:20:00',
+        createdAt: '2026-03-01 11:00:00',
+        updatedAt: '2026-03-01 11:00:00'
+      })
     } finally {
       client?.sqlite.close()
       rmSync(rootDir, { recursive: true, force: true })
