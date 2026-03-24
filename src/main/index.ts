@@ -1,9 +1,25 @@
 import { app, BrowserWindow } from 'electron'
+import { join } from 'node:path'
 import { createMainWindow } from './bootstrap/window'
+import type { AppDatabaseConnection } from './db/client'
+import { openAppDatabase } from './db/client'
+import { registerIpcRoutes } from './ipc/router'
+import { createTaskQueue, type TaskQueue } from './tasks/queue'
+import { recoverInterruptedTasks } from './tasks/recovery'
 
 let mainWindow: BrowserWindow | null = null
+let appDatabase: AppDatabaseConnection | null = null
+let taskQueue: TaskQueue | null = null
+let disposeIpcRoutes: (() => void) | null = null
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  const migrationsFolder = join(process.cwd(), 'drizzle')
+  appDatabase = openAppDatabase(app.getPath('userData'), { migrationsFolder })
+  taskQueue = createTaskQueue({ db: appDatabase.db })
+  const recovered = await recoverInterruptedTasks({ db: appDatabase.db })
+  console.info(`任务恢复完成，恢复 ${recovered.length} 个任务`)
+  disposeIpcRoutes = registerIpcRoutes({ taskQueue })
+
   mainWindow = createMainWindow()
 
   app.on('activate', () => {
@@ -18,4 +34,13 @@ app.on('window-all-closed', () => {
     app.quit()
     mainWindow = null
   }
+})
+
+app.on('before-quit', () => {
+  disposeIpcRoutes?.()
+  disposeIpcRoutes = null
+
+  appDatabase?.sqlite.close()
+  appDatabase = null
+  taskQueue = null
 })
