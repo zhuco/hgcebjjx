@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../main/ipc/contracts/capture'
+import { PUBLISH_IPC_CHANNELS, type PublishBridgeApi } from '../main/ipc/contracts/publish'
 import { PRODUCTS_IPC_CHANNELS, type ProductBridgeApi } from '../main/ipc/contracts/products'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../main/ipc/contracts/stores'
 
@@ -25,6 +26,14 @@ const productBridge: ProductBridgeApi = {
   batchUpdateProducts: (payload) => ipcRenderer.invoke(PRODUCTS_IPC_CHANNELS.batchUpdate, payload)
 }
 
+const publishBridge: PublishBridgeApi = {
+  listPublishRecords: () => ipcRenderer.invoke(PUBLISH_IPC_CHANNELS.list),
+  getPublishDetail: (publishRecordId) => ipcRenderer.invoke(PUBLISH_IPC_CHANNELS.detail, { publishRecordId }),
+  createPublishRecord: (payload) => ipcRenderer.invoke(PUBLISH_IPC_CHANNELS.create, payload),
+  retryPublishRecord: (publishRecordId) => ipcRenderer.invoke(PUBLISH_IPC_CHANNELS.retry, { publishRecordId })
+}
+
 contextBridge.exposeInMainWorld('storeBridge', storeBridge)
 contextBridge.exposeInMainWorld('captureBridge', captureBridge)
 contextBridge.exposeInMainWorld('productBridge', productBridge)
+contextBridge.exposeInMainWorld('publishBridge', publishBridge)

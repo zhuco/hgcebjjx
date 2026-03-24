@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../../../src/main/ipc/contracts/capture'
+import { PUBLISH_IPC_CHANNELS, type PublishBridgeApi } from '../../../src/main/ipc/contracts/publish'
 import { PRODUCTS_IPC_CHANNELS, type ProductBridgeApi } from '../../../src/main/ipc/contracts/products'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../../../src/main/ipc/contracts/stores'
 
@@ -29,7 +30,7 @@ describe('preload shell boundary', () => {
 
     await import('../../../src/preload/index')
 
-    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(3)
+    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(4)
 
     const storeBridgeCall = exposeInMainWorldMock.mock.calls.find(
       (call) => call[0] === 'storeBridge'
@@ -73,6 +74,20 @@ describe('preload shell boundary', () => {
     )
     const productBridge = productBridgeCall?.[1] as ProductBridgeApi
 
+    const publishBridgeCall = exposeInMainWorldMock.mock.calls.find(
+      (call) => call[0] === 'publishBridge'
+    ) as [string, PublishBridgeApi] | undefined
+    expect(publishBridgeCall).toBeDefined()
+    expect(publishBridgeCall?.[1]).toEqual(
+      expect.objectContaining({
+        listPublishRecords: expect.any(Function),
+        getPublishDetail: expect.any(Function),
+        createPublishRecord: expect.any(Function),
+        retryPublishRecord: expect.any(Function)
+      })
+    )
+    const publishBridge = publishBridgeCall?.[1] as PublishBridgeApi
+
     await storeBridge.listStores()
     await storeBridge.createDemoStore()
     await storeBridge.updateStore({ storeId: '1', name: 'test' })
@@ -93,6 +108,14 @@ describe('preload shell boundary', () => {
       productIds: ['1'],
       rerunPrecheck: true
     })
+    await publishBridge.listPublishRecords()
+    await publishBridge.getPublishDetail('1')
+    await publishBridge.createPublishRecord({
+      productId: '1',
+      storeId: '2',
+      manualConfirmYellow: true
+    })
+    await publishBridge.retryPublishRecord('1')
 
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.list)
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.createDemoStore)
@@ -126,6 +149,18 @@ describe('preload shell boundary', () => {
     expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.batchUpdate, {
       productIds: ['1'],
       rerunPrecheck: true
+    })
+    expect(invokeMock).toHaveBeenCalledWith(PUBLISH_IPC_CHANNELS.list)
+    expect(invokeMock).toHaveBeenCalledWith(PUBLISH_IPC_CHANNELS.detail, {
+      publishRecordId: '1'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(PUBLISH_IPC_CHANNELS.create, {
+      productId: '1',
+      storeId: '2',
+      manualConfirmYellow: true
+    })
+    expect(invokeMock).toHaveBeenCalledWith(PUBLISH_IPC_CHANNELS.retry, {
+      publishRecordId: '1'
     })
   })
 })

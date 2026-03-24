@@ -1,5 +1,6 @@
 import { Navigate, createHashRouter } from 'react-router-dom'
 import { CaptureCenterPage } from '../features/capture/pages/CaptureCenterPage'
+import { PublishCenterPage } from '../features/publish/pages/PublishCenterPage'
 import { ProductLibraryPage } from '../features/products/pages/ProductLibraryPage'
 import { RuleCenterPage } from '../features/rules/pages/RuleCenterPage'
 import { StoreListPage } from '../features/stores/pages/StoreListPage'
@@ -18,7 +19,7 @@ export const appRouter = createHashRouter([
       { path: 'capture', element: <CaptureCenterPage /> },
       { path: 'products', element: <ProductLibraryPage /> },
       { path: 'rules', element: <RuleCenterPage /> },
-      { path: 'publish', element: <PlaceholderPage title="发布中心" /> },
+      { path: 'publish', element: <PublishCenterPage /> },
       { path: 'stores', element: <StoreListPage /> },
       { path: '*', element: <Navigate to="/" replace /> }
     ]

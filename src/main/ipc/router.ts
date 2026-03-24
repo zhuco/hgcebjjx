@@ -2,6 +2,12 @@ import { ipcMain } from 'electron'
 import { desc, eq, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { storeAuthorizations, stores } from '../db/schema'
+import {
+  createPublishRecord,
+  getPublishDetailById,
+  listPublishRecords,
+  retryPublishRecord
+} from '../services/publish/publish-service'
 import type { SourcePlatform } from '../platform/sources/base-source-adapter'
 import { createDouyinAuthService } from '../platform/targets/douyin/douyin-auth-service'
 import type { TargetAuthService } from '../platform/targets/base-target-adapter'
@@ -43,6 +49,11 @@ import {
   type StorePlatform,
   type UpdateStorePayload
 } from './contracts/stores'
+import {
+  PUBLISH_IPC_CHANNELS,
+  type CreatePublishRecordPayload,
+  type PublishRecordIdPayload
+} from './contracts/publish'
 import { TASKS_IPC_CHANNELS, type ListTasksQuery } from './contracts/tasks'
 
 export interface RegisterIpcRoutesOptions {
@@ -156,6 +167,32 @@ function parseProductIdPayload(payload: unknown, channel: string): ProductIdPayl
 
   return {
     productId: parseProductIdStrict(rawPayload.productId, channel)
+  }
+}
+
+function parseCreatePublishPayload(payload: unknown): CreatePublishRecordPayload {
+  assertObjectPayload(payload, PUBLISH_IPC_CHANNELS.create)
+  const rawPayload = payload as Partial<CreatePublishRecordPayload>
+  if (typeof rawPayload.productId !== 'string' || typeof rawPayload.storeId !== 'string') {
+    throw new Error(`Invalid payload for ${PUBLISH_IPC_CHANNELS.create}`)
+  }
+
+  return {
+    productId: parseProductIdStrict(rawPayload.productId, PUBLISH_IPC_CHANNELS.create),
+    storeId: String(parseStoreIdStrict(rawPayload.storeId, PUBLISH_IPC_CHANNELS.create)),
+    manualConfirmYellow: rawPayload.manualConfirmYellow === true
+  }
+}
+
+function parsePublishRecordIdPayload(payload: unknown, channel: string): PublishRecordIdPayload {
+  assertObjectPayload(payload, channel)
+  const rawPayload = payload as Partial<PublishRecordIdPayload>
+  if (typeof rawPayload.publishRecordId !== 'string') {
+    throw new Error(`Invalid payload for ${channel}`)
+  }
+
+  return {
+    publishRecordId: parseProductIdStrict(rawPayload.publishRecordId, channel)
   }
 }
 
@@ -340,6 +377,25 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     return listStores()
   })
 
+  ipcMain.handle(PUBLISH_IPC_CHANNELS.list, async () => {
+    return listPublishRecords(db)
+  })
+
+  ipcMain.handle(PUBLISH_IPC_CHANNELS.detail, async (_event, payload: unknown) => {
+    const parsedPayload = parsePublishRecordIdPayload(payload, PUBLISH_IPC_CHANNELS.detail)
+    return getPublishDetailById(db, parsedPayload.publishRecordId)
+  })
+
+  ipcMain.handle(PUBLISH_IPC_CHANNELS.create, async (_event, payload: unknown) => {
+    const parsedPayload = parseCreatePublishPayload(payload)
+    return createPublishRecord(db, parsedPayload, { taskQueue })
+  })
+
+  ipcMain.handle(PUBLISH_IPC_CHANNELS.retry, async (_event, payload: unknown) => {
+    const parsedPayload = parsePublishRecordIdPayload(payload, PUBLISH_IPC_CHANNELS.retry)
+    return retryPublishRecord(db, parsedPayload, { taskQueue })
+  })
+
   ipcMain.handle(STORES_IPC_CHANNELS.createDemoStore, async () => {
     const visibleStores = await db
       .select({ name: stores.name })
@@ -441,6 +497,10 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.update)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.batchUpdate)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.list)
+    ipcMain.removeHandler(PUBLISH_IPC_CHANNELS.list)
+    ipcMain.removeHandler(PUBLISH_IPC_CHANNELS.detail)
+    ipcMain.removeHandler(PUBLISH_IPC_CHANNELS.create)
+    ipcMain.removeHandler(PUBLISH_IPC_CHANNELS.retry)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.createDemoStore)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.updateStore)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.deleteStore)
