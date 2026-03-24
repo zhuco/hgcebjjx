@@ -1,4 +1,5 @@
 import { Navigate, createHashRouter } from 'react-router-dom'
+import { StoreListPage } from '../features/stores/pages/StoreListPage'
 import { DesktopLayout } from './layout/DesktopLayout'
 
 const PlaceholderPage = ({ title }: { title: string }) => {
@@ -14,6 +15,7 @@ export const appRouter = createHashRouter([
       { path: 'capture', element: <PlaceholderPage title="采集中心" /> },
       { path: 'products', element: <PlaceholderPage title="商品库" /> },
       { path: 'publish', element: <PlaceholderPage title="发布中心" /> },
+      { path: 'stores', element: <StoreListPage /> },
       { path: '*', element: <Navigate to="/" replace /> }
     ]
   }
