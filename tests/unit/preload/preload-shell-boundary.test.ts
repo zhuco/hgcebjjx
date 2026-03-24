@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../../../src/main/ipc/contracts/capture'
+import { DASHBOARD_IPC_CHANNELS, type DashboardBridgeApi } from '../../../src/main/ipc/contracts/dashboard'
+import { OPS_IPC_CHANNELS, type OpsBridgeApi } from '../../../src/main/ipc/contracts/ops'
 import { PUBLISH_IPC_CHANNELS, type PublishBridgeApi } from '../../../src/main/ipc/contracts/publish'
 import { PRODUCTS_IPC_CHANNELS, type ProductBridgeApi } from '../../../src/main/ipc/contracts/products'
+import { SETTINGS_IPC_CHANNELS, type SettingsBridgeApi } from '../../../src/main/ipc/contracts/settings'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../../../src/main/ipc/contracts/stores'
 
 const { exposeInMainWorldMock, invokeMock } = vi.hoisted(() => {
@@ -30,7 +33,7 @@ describe('preload shell boundary', () => {
 
     await import('../../../src/preload/index')
 
-    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(4)
+    expect(exposeInMainWorldMock).toHaveBeenCalledTimes(7)
 
     const storeBridgeCall = exposeInMainWorldMock.mock.calls.find(
       (call) => call[0] === 'storeBridge'
@@ -88,6 +91,42 @@ describe('preload shell boundary', () => {
     )
     const publishBridge = publishBridgeCall?.[1] as PublishBridgeApi
 
+    const dashboardBridgeCall = exposeInMainWorldMock.mock.calls.find(
+      (call) => call[0] === 'dashboardBridge'
+    ) as [string, DashboardBridgeApi] | undefined
+    expect(dashboardBridgeCall).toBeDefined()
+    expect(dashboardBridgeCall?.[1]).toEqual(
+      expect.objectContaining({
+        getSummary: expect.any(Function)
+      })
+    )
+    const dashboardBridge = dashboardBridgeCall?.[1] as DashboardBridgeApi
+
+    const opsBridgeCall = exposeInMainWorldMock.mock.calls.find(
+      (call) => call[0] === 'opsBridge'
+    ) as [string, OpsBridgeApi] | undefined
+    expect(opsBridgeCall).toBeDefined()
+    expect(opsBridgeCall?.[1]).toEqual(
+      expect.objectContaining({
+        getDiagnostics: expect.any(Function),
+        exportDiagnosticBundle: expect.any(Function)
+      })
+    )
+    const opsBridge = opsBridgeCall?.[1] as OpsBridgeApi
+
+    const settingsBridgeCall = exposeInMainWorldMock.mock.calls.find(
+      (call) => call[0] === 'settingsBridge'
+    ) as [string, SettingsBridgeApi] | undefined
+    expect(settingsBridgeCall).toBeDefined()
+    expect(settingsBridgeCall?.[1]).toEqual(
+      expect.objectContaining({
+        getPathSettings: expect.any(Function),
+        savePathSettings: expect.any(Function),
+        getBackupManifest: expect.any(Function)
+      })
+    )
+    const settingsBridge = settingsBridgeCall?.[1] as SettingsBridgeApi
+
     await storeBridge.listStores()
     await storeBridge.createDemoStore()
     await storeBridge.updateStore({ storeId: '1', name: 'test' })
@@ -116,6 +155,20 @@ describe('preload shell boundary', () => {
       manualConfirmYellow: true
     })
     await publishBridge.retryPublishRecord('1')
+    await dashboardBridge.getSummary()
+    await opsBridge.getDiagnostics({ status: 'failed' })
+    await opsBridge.exportDiagnosticBundle({ outputDir: 'C:/tmp/diagnostics' })
+    await settingsBridge.getPathSettings()
+    await settingsBridge.savePathSettings({
+      rootDir: 'C:/tmp/hgcebjjx',
+      dataRootPath: 'C:/tmp/hgcebjjx/data',
+      dbPath: 'C:/tmp/hgcebjjx/data/app.db',
+      imageRootPath: 'C:/tmp/hgcebjjx/images',
+      snapshotRootPath: 'C:/tmp/hgcebjjx/snapshots',
+      logRootPath: 'C:/tmp/hgcebjjx/logs',
+      backupRootPath: 'C:/tmp/hgcebjjx/backups'
+    })
+    await settingsBridge.getBackupManifest()
 
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.list)
     expect(invokeMock).toHaveBeenCalledWith(STORES_IPC_CHANNELS.createDemoStore)
@@ -162,5 +215,23 @@ describe('preload shell boundary', () => {
     expect(invokeMock).toHaveBeenCalledWith(PUBLISH_IPC_CHANNELS.retry, {
       publishRecordId: '1'
     })
+    expect(invokeMock).toHaveBeenCalledWith(DASHBOARD_IPC_CHANNELS.summary)
+    expect(invokeMock).toHaveBeenCalledWith(OPS_IPC_CHANNELS.diagnostics, {
+      status: 'failed'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(OPS_IPC_CHANNELS.exportBundle, {
+      outputDir: 'C:/tmp/diagnostics'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(SETTINGS_IPC_CHANNELS.getPaths)
+    expect(invokeMock).toHaveBeenCalledWith(SETTINGS_IPC_CHANNELS.savePaths, {
+      rootDir: 'C:/tmp/hgcebjjx',
+      dataRootPath: 'C:/tmp/hgcebjjx/data',
+      dbPath: 'C:/tmp/hgcebjjx/data/app.db',
+      imageRootPath: 'C:/tmp/hgcebjjx/images',
+      snapshotRootPath: 'C:/tmp/hgcebjjx/snapshots',
+      logRootPath: 'C:/tmp/hgcebjjx/logs',
+      backupRootPath: 'C:/tmp/hgcebjjx/backups'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(SETTINGS_IPC_CHANNELS.backupManifest)
   })
 })

@@ -67,7 +67,7 @@ describe('task recovery', () => {
         retryCount: 1
       })
       expect(recovered[0].completedAt).not.toBeNull()
-      expect(recovered[0].lastError).toMatch(/exhausted retries/i)
+      expect(recovered[0].lastError).toBe('应用重启恢复后超过最大重试次数')
     } finally {
       client?.sqlite.close()
       rmSync(rootDir, { recursive: true, force: true })

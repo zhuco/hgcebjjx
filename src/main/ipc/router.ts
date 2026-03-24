@@ -1,37 +1,47 @@
 import { ipcMain } from 'electron'
 import { desc, eq, sql } from 'drizzle-orm'
+import { join } from 'node:path'
+import type { AppPaths } from '../../shared/models/app-paths'
+import { normalizeAppPaths } from '../bootstrap/app-paths'
 import type { AppDatabase } from '../db/client'
-import { storeAuthorizations, stores } from '../db/schema'
+import { operationLogs, storeAuthorizations, stores } from '../db/schema'
+import type { SourcePlatform } from '../platform/sources/base-source-adapter'
+import type { TargetAuthService } from '../platform/targets/base-target-adapter'
+import { createDouyinAuthService } from '../platform/targets/douyin/douyin-auth-service'
+import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
+import { encryptToken } from '../security/safe-storage'
+import { exportDiagnosticBundle, type RecoveryRecord, type RecoverySummary } from '../services/diagnostics/diagnostic-export-service'
+import {
+  INTERNAL_CAPTURE_STORE_NAME_PREFIX,
+  isInternalCaptureStoreName
+} from '../services/internal-capture-store'
 import {
   createPublishRecord,
   getPublishDetailById,
   listPublishRecords,
   retryPublishRecord
 } from '../services/publish/publish-service'
-import type { SourcePlatform } from '../platform/sources/base-source-adapter'
-import { createDouyinAuthService } from '../platform/targets/douyin/douyin-auth-service'
-import type { TargetAuthService } from '../platform/targets/base-target-adapter'
-import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
-import { encryptToken } from '../security/safe-storage'
-import {
-  INTERNAL_CAPTURE_STORE_NAME_PREFIX,
-  isInternalCaptureStoreName
-} from '../services/internal-capture-store'
 import { getProductDetailById, listProductsForLibrary } from '../services/product-query-service'
+import { getPathSettings, savePathSettings } from '../services/settings/path-settings-service'
 import { batchUpdateProducts, updateProduct } from '../services/product-update-service'
-import {
-  captureFromSourceUrl,
-  listCaptureHistory,
-  type CaptureTaskPayload
-} from '../tasks/capture-task'
+import { buildBackupManifest } from '../storage/backup-service'
+import { captureFromSourceUrl, listCaptureHistory, type CaptureTaskPayload } from '../tasks/capture-task'
 import type { TaskQueue } from '../tasks/queue'
-import type { AppPaths } from '../../shared/models/app-paths'
+import { saveRuntimePaths } from '../bootstrap/runtime-path-config'
 import {
   CAPTURE_IPC_CHANNELS,
   type CaptureHistoryRecord,
   type SubmitCapturePayload,
   type SubmitCaptureResult
 } from './contracts/capture'
+import { DASHBOARD_IPC_CHANNELS, type DashboardSummary } from './contracts/dashboard'
+import {
+  OPS_IPC_CHANNELS,
+  type ExportDiagnosticBundlePayload,
+  type FailureCluster,
+  type OpsDiagnosticsQuery,
+  type OpsDiagnosticsResult
+} from './contracts/ops'
 import {
   PRODUCTS_IPC_CHANNELS,
   type BatchUpdateProductsPayload,
@@ -39,6 +49,12 @@ import {
   type ProductPatch,
   type UpdateProductPayload
 } from './contracts/products'
+import {
+  PUBLISH_IPC_CHANNELS,
+  type CreatePublishRecordPayload,
+  type PublishRecordIdPayload
+} from './contracts/publish'
+import { SETTINGS_IPC_CHANNELS, type PathSettings } from './contracts/settings'
 import {
   STORES_IPC_CHANNELS,
   type DeleteStoreResult,
@@ -49,17 +65,13 @@ import {
   type StorePlatform,
   type UpdateStorePayload
 } from './contracts/stores'
-import {
-  PUBLISH_IPC_CHANNELS,
-  type CreatePublishRecordPayload,
-  type PublishRecordIdPayload
-} from './contracts/publish'
 import { TASKS_IPC_CHANNELS, type ListTasksQuery } from './contracts/tasks'
 
 export interface RegisterIpcRoutesOptions {
   taskQueue: TaskQueue
   db: AppDatabase
   paths?: AppPaths
+  baseUserDataPath?: string
 }
 
 function normalizeStorePlatform(platform: string): StorePlatform {
@@ -116,11 +128,11 @@ function parseUpdateStorePayload(payload: unknown): { storeId: string; storeIdNu
 
   const trimmedName = name.trim()
   if (!trimmedName) {
-    throw new Error('Store name is required')
+    throw new Error('店铺名称不能为空')
   }
 
   if (isInternalCaptureStoreName(trimmedName)) {
-    throw new Error('Store name uses reserved internal prefix')
+    throw new Error('店铺名称使用了保留前缀')
   }
 
   return {
@@ -273,7 +285,131 @@ function parseBatchUpdateProductsPayload(payload: unknown): BatchUpdateProductsP
   }
 }
 
-export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOptions): () => void {
+function parsePathSettingsPayload(payload: unknown): PathSettings {
+  assertObjectPayload(payload, SETTINGS_IPC_CHANNELS.savePaths)
+  const rawPayload = payload as Partial<PathSettings>
+  const fields: Array<keyof PathSettings> = [
+    'rootDir',
+    'dataRootPath',
+    'imageRootPath',
+    'snapshotRootPath',
+    'logRootPath',
+    'backupRootPath'
+  ]
+
+  for (const field of fields) {
+    if (typeof rawPayload[field] !== 'string' || !rawPayload[field]?.trim()) {
+      throw new Error(`无效的路径设置字段：${field}`)
+    }
+  }
+
+  return normalizeAppPaths({
+    rootDir: String(rawPayload.rootDir).trim(),
+    dataRootPath: String(rawPayload.dataRootPath).trim(),
+    dbPath:
+      typeof rawPayload.dbPath === 'string'
+        ? rawPayload.dbPath.trim()
+        : join(String(rawPayload.dataRootPath).trim(), 'app.db'),
+    imageRootPath: String(rawPayload.imageRootPath).trim(),
+    snapshotRootPath: String(rawPayload.snapshotRootPath).trim(),
+    logRootPath: String(rawPayload.logRootPath).trim(),
+    backupRootPath: String(rawPayload.backupRootPath).trim()
+  })
+}
+
+function parseOpsDiagnosticsQuery(query: unknown): OpsDiagnosticsQuery {
+  if (query === undefined) {
+    return {}
+  }
+
+  assertObjectPayload(query, OPS_IPC_CHANNELS.diagnostics)
+  const rawQuery = query as Partial<OpsDiagnosticsQuery>
+  if (rawQuery.status && !['queued', 'running', 'succeeded', 'failed', 'paused'].includes(rawQuery.status)) {
+    throw new Error(`无效的任务状态筛选：${rawQuery.status}`)
+  }
+
+  return {
+    status: rawQuery.status,
+    taskType: typeof rawQuery.taskType === 'string' && rawQuery.taskType.trim() ? rawQuery.taskType.trim() : undefined,
+    entityIdKeyword:
+      typeof rawQuery.entityIdKeyword === 'string' && rawQuery.entityIdKeyword.trim()
+        ? rawQuery.entityIdKeyword.trim()
+        : undefined,
+    failureReason:
+      typeof rawQuery.failureReason === 'string' && rawQuery.failureReason.trim()
+        ? rawQuery.failureReason.trim()
+        : undefined,
+    recoveryOutcome:
+      rawQuery.recoveryOutcome === 'queued' ||
+      rawQuery.recoveryOutcome === 'failed' ||
+      rawQuery.recoveryOutcome === 'not_recovered'
+        ? rawQuery.recoveryOutcome
+        : undefined
+  }
+}
+
+function parseExportDiagnosticBundlePayload(payload: unknown): ExportDiagnosticBundlePayload {
+  if (payload === undefined) {
+    return {}
+  }
+
+  assertObjectPayload(payload, OPS_IPC_CHANNELS.exportBundle)
+  const rawPayload = payload as Partial<ExportDiagnosticBundlePayload>
+  if (rawPayload.outputDir !== undefined && (typeof rawPayload.outputDir !== 'string' || !rawPayload.outputDir.trim())) {
+    throw new Error('导出目录不能为空')
+  }
+
+  return {
+    outputDir: rawPayload.outputDir?.trim()
+  }
+}
+
+function buildFailureClusters(tasks: Awaited<ReturnType<TaskQueue['list']>>): FailureCluster[] {
+  const clusterMap = new Map<string, FailureCluster>()
+  for (const task of tasks.filter((item) => item.status === 'failed')) {
+    const reason = task.lastError?.trim() || '未记录错误原因'
+    const current = clusterMap.get(reason) ?? {
+      reason,
+      count: 0,
+      taskIds: []
+    }
+    current.count += 1
+    current.taskIds.push(task.id)
+    clusterMap.set(reason, current)
+  }
+
+  return Array.from(clusterMap.values()).sort((left, right) => right.count - left.count)
+}
+
+function parseRecoveryRecord(details: string | null, recordedAt: string): RecoveryRecord | null {
+  if (!details) {
+    return null
+  }
+
+  try {
+    const parsed = JSON.parse(details) as Partial<RecoveryRecord>
+    if (
+      typeof parsed.taskId !== 'string' ||
+      typeof parsed.fromStatus !== 'string' ||
+      typeof parsed.toStatus !== 'string' ||
+      typeof parsed.reason !== 'string'
+    ) {
+      return null
+    }
+
+    return {
+      taskId: parsed.taskId,
+      fromStatus: parsed.fromStatus,
+      toStatus: parsed.toStatus,
+      reason: parsed.reason,
+      recordedAt
+    }
+  } catch {
+    return null
+  }
+}
+
+export function registerIpcRoutes({ taskQueue, db, paths, baseUserDataPath }: RegisterIpcRoutesOptions): () => void {
   const authServices: Record<StorePlatform, TargetAuthService> = {
     pdd: createPddAuthService(),
     douyin: createDouyinAuthService()
@@ -320,22 +456,220 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
     return Promise.all(storeRows.map((storeRow) => toStoreRecord(storeRow)))
   }
 
+  async function loadRecoverySummary(): Promise<RecoverySummary> {
+    const rows = await db
+      .select()
+      .from(operationLogs)
+      .where(eq(operationLogs.action, '任务恢复'))
+      .orderBy(desc(operationLogs.createdAt))
+
+    const records = rows
+      .map((row) => parseRecoveryRecord(row.details, row.createdAt))
+      .filter((row): row is RecoveryRecord => row !== null)
+
+    return {
+      recoveredCount: records.length,
+      failedAfterRecoveryCount: records.filter((record) => record.toStatus === 'failed').length,
+      latestRecoveryAt: records[0]?.recordedAt ?? null,
+      records
+    }
+  }
+
+  async function getDashboardSummary(): Promise<DashboardSummary> {
+    const [products, publishRecords, storeRecords, failedTasks] = await Promise.all([
+      listProductsForLibrary(db),
+      listPublishRecords(db),
+      listStores(),
+      taskQueue.list('failed')
+    ])
+
+    const authorizationWarnings = storeRecords.filter((store) => {
+      if (store.authStatus !== 'valid') {
+        return true
+      }
+
+      if (!store.expiresAt) {
+        return false
+      }
+
+      const expiresAt = Date.parse(store.expiresAt)
+      if (Number.isNaN(expiresAt)) {
+        return false
+      }
+
+      return expiresAt - Date.now() <= 3 * 24 * 60 * 60 * 1000
+    }).length
+
+    const pendingCompletion = products.filter((product) => !product.precheckStatus.trim().toLowerCase().startsWith('green')).length
+    const pendingPublish = publishRecords.filter((record) => record.publishStatus === 'ready').length
+    const failedReasonTopList = buildFailureClusters(failedTasks).slice(0, 3).map((cluster) => ({
+      reason: cluster.reason,
+      count: cluster.count
+    }))
+
+    return {
+      cards: [
+        { key: 'pendingCompletion', label: '待补全', value: pendingCompletion, tone: 'warning' },
+        { key: 'pendingPublish', label: '待发布', value: pendingPublish, tone: 'default' },
+        { key: 'failedTasks', label: '失败任务', value: failedTasks.length, tone: 'danger' },
+        { key: 'authorizationWarnings', label: '授权预警', value: authorizationWarnings, tone: 'warning' }
+      ],
+      pendingTaskCount: pendingPublish + failedTasks.length,
+      failedReasonTopList,
+      quickEntries: [
+        { key: 'ops', label: '查看任务与诊断', path: '/ops' },
+        { key: 'settings', label: '调整设置与数据', path: '/settings' },
+        { key: 'publish', label: '进入发布中心', path: '/publish' }
+      ]
+    }
+  }
+
+  async function getOpsDiagnostics(query: OpsDiagnosticsQuery): Promise<OpsDiagnosticsResult> {
+    const [allTasks, fullRecoverySummary] = await Promise.all([
+      taskQueue.list(query.status),
+      loadRecoverySummary()
+    ])
+
+    let tasks = allTasks
+
+    if (query.taskType) {
+      const taskType = query.taskType
+      tasks = tasks.filter((task) => task.type === taskType)
+    }
+
+    if (query.entityIdKeyword) {
+      const entityIdKeyword = query.entityIdKeyword
+      tasks = tasks.filter((task) => task.entityId.includes(entityIdKeyword))
+    }
+
+    if (query.failureReason) {
+      const failureReason = query.failureReason
+      tasks = tasks.filter((task) => (task.lastError ?? '').includes(failureReason))
+    }
+
+    const recoveryRecords = fullRecoverySummary.records.filter((record) => {
+      if (query.taskType || query.entityIdKeyword || query.failureReason || query.status) {
+        const matchedTask = tasks.find((task) => task.id === record.taskId)
+        if (!matchedTask) {
+          return false
+        }
+      }
+
+      if (!query.recoveryOutcome) {
+        return true
+      }
+
+      if (query.recoveryOutcome === 'not_recovered') {
+        return false
+      }
+
+      return record.toStatus === query.recoveryOutcome
+    })
+
+    if (query.recoveryOutcome === 'not_recovered') {
+      const recoveredTaskIds = new Set(fullRecoverySummary.records.map((record) => record.taskId))
+      tasks = tasks.filter((task) => !recoveredTaskIds.has(task.id))
+    } else if (query.recoveryOutcome) {
+      const recoveredTaskIds = new Set(recoveryRecords.map((record) => record.taskId))
+      tasks = tasks.filter((task) => recoveredTaskIds.has(task.id))
+    }
+
+    const recoverySummary: RecoverySummary = {
+      recoveredCount: recoveryRecords.length,
+      failedAfterRecoveryCount: recoveryRecords.filter((record) => record.toStatus === 'failed').length,
+      latestRecoveryAt: recoveryRecords[0]?.recordedAt ?? null,
+      records: recoveryRecords
+    }
+
+    return {
+      tasks,
+      failureClusters: buildFailureClusters(tasks),
+      recoverySummary
+    }
+  }
+
   ipcMain.handle(TASKS_IPC_CHANNELS.list, async (_event, query?: ListTasksQuery) => {
     return taskQueue.list(query?.status)
+  })
+
+  ipcMain.handle(DASHBOARD_IPC_CHANNELS.summary, async () => {
+    return getDashboardSummary()
+  })
+
+  ipcMain.handle(OPS_IPC_CHANNELS.diagnostics, async (_event, query?: unknown) => {
+    return getOpsDiagnostics(parseOpsDiagnosticsQuery(query))
+  })
+
+  ipcMain.handle(OPS_IPC_CHANNELS.exportBundle, async (_event, payload?: unknown) => {
+    if (!paths) {
+      throw new Error('应用路径未配置，无法导出诊断包')
+    }
+
+    const parsedPayload = parseExportDiagnosticBundlePayload(payload)
+    const [configuredPaths, failedTasks, recoverySummary] = await Promise.all([
+      getPathSettings(db, paths),
+      taskQueue.list('failed'),
+      loadRecoverySummary()
+    ])
+
+    const outputDir = parsedPayload.outputDir ?? join(configuredPaths.backupRootPath, 'diagnostics')
+
+    return exportDiagnosticBundle({
+      outputDir,
+      paths: configuredPaths,
+      failedTasks,
+      recoverySummary
+    })
+  })
+
+  ipcMain.handle(SETTINGS_IPC_CHANNELS.getPaths, async () => {
+    if (!paths) {
+      throw new Error('应用路径未配置，无法读取设置')
+    }
+
+    const configuredPaths = await getPathSettings(db, paths)
+    return {
+      paths: configuredPaths,
+      restartRequired: configuredPaths.dataRootPath !== paths.dataRootPath
+    }
+  })
+
+  ipcMain.handle(SETTINGS_IPC_CHANNELS.savePaths, async (_event, payload?: unknown) => {
+    if (!paths || !baseUserDataPath) {
+      throw new Error('应用路径未配置，无法保存设置')
+    }
+
+    const parsedPayload = parsePathSettingsPayload(payload)
+    const savedPaths = await savePathSettings(db, parsedPayload)
+    saveRuntimePaths(baseUserDataPath, savedPaths)
+    return {
+      paths: savedPaths,
+      restartRequired: savedPaths.dataRootPath !== paths.dataRootPath
+    }
+  })
+
+  ipcMain.handle(SETTINGS_IPC_CHANNELS.backupManifest, async () => {
+    if (!paths) {
+      throw new Error('应用路径未配置，无法构建备份清单')
+    }
+
+    const configuredPaths = await getPathSettings(db, paths)
+    return buildBackupManifest(configuredPaths)
   })
 
   ipcMain.handle(
     CAPTURE_IPC_CHANNELS.submit,
     async (_event, payload: unknown): Promise<SubmitCaptureResult> => {
       if (!paths) {
-        throw new Error('Capture runtime paths are not configured')
+        throw new Error('采集运行路径未配置')
       }
 
       const parsedPayload = parseSubmitCapturePayload(payload)
+      const configuredPaths = await getPathSettings(db, paths)
       const captureResult = await captureFromSourceUrl(parsedPayload as CaptureTaskPayload, {
         taskQueue,
         db,
-        paths
+        paths: configuredPaths
       })
 
       return {
@@ -490,6 +824,12 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
 
   return () => {
     ipcMain.removeHandler(TASKS_IPC_CHANNELS.list)
+    ipcMain.removeHandler(DASHBOARD_IPC_CHANNELS.summary)
+    ipcMain.removeHandler(OPS_IPC_CHANNELS.diagnostics)
+    ipcMain.removeHandler(OPS_IPC_CHANNELS.exportBundle)
+    ipcMain.removeHandler(SETTINGS_IPC_CHANNELS.getPaths)
+    ipcMain.removeHandler(SETTINGS_IPC_CHANNELS.savePaths)
+    ipcMain.removeHandler(SETTINGS_IPC_CHANNELS.backupManifest)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submit)
     ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.listHistory)
     ipcMain.removeHandler(PRODUCTS_IPC_CHANNELS.list)

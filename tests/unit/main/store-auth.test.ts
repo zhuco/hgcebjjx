@@ -240,10 +240,10 @@ describe('store persistence and CRUD foundation', () => {
       )
       await expect(
         updateHandler?.({}, { storeId: created.id, name: `${INTERNAL_CAPTURE_STORE_NAME_PREFIX}manual` })
-      ).rejects.toThrow(/reserved/i)
+      ).rejects.toThrow('店铺名称使用了保留前缀')
       await expect(
         updateHandler?.({}, { storeId: created.id, name: 'Capture-Internal::manual' })
-      ).rejects.toThrow(/reserved/i)
+      ).rejects.toThrow('店铺名称使用了保留前缀')
       await expect(updateHandler?.({}, { storeId: created.id })).rejects.toThrow(/invalid payload/i)
       await expect(deleteHandler?.({}, { storeId: `${created.id}x` })).rejects.toThrow(/invalid store id/i)
       await expect(authUrlHandler?.({}, { storeId: '' })).rejects.toThrow(/invalid store id/i)

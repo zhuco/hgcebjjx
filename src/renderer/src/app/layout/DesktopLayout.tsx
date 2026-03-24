@@ -8,8 +8,7 @@ export function DesktopLayout() {
   const navigate = useNavigate()
   const location = useLocation()
 
-  const selectedKey =
-    primaryNavItems.find((item) => item.path === location.pathname)?.key ?? 'dashboard'
+  const selectedKey = primaryNavItems.find((item) => item.path === location.pathname)?.key ?? 'dashboard'
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -48,7 +47,7 @@ export function DesktopLayout() {
             borderBottom: '1px solid #f0f0f0'
           }}
         >
-          <Typography.Text type="secondary">顶部功能占位区</Typography.Text>
+          <Typography.Text type="secondary">诊断、设置与发布前加固版</Typography.Text>
         </Header>
         <Content
           style={{

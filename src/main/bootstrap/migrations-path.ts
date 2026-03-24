@@ -5,15 +5,28 @@ export interface ResolveMigrationsFolderOptions {
   appPath: string
   resourcesPath: string
   isPackaged: boolean
+  cwd?: string
 }
 
 export function resolveMigrationsFolder({
   appPath,
   resourcesPath,
-  isPackaged
+  isPackaged,
+  cwd
 }: ResolveMigrationsFolderOptions): string {
   if (!isPackaged) {
-    return join(appPath, 'drizzle')
+    const candidates = [join(appPath, 'drizzle')]
+    if (cwd) {
+      candidates.push(join(cwd, 'drizzle'))
+    }
+
+    for (const candidate of candidates) {
+      if (existsSync(join(candidate, 'meta', '_journal.json'))) {
+        return candidate
+      }
+    }
+
+    return candidates[0]
   }
 
   const candidates = [join(resourcesPath, 'drizzle'), join(appPath, 'drizzle')]

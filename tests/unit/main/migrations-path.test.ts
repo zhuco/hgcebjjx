@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it } from 'vitest'
@@ -15,6 +15,29 @@ describe('resolveMigrationsFolder', () => {
     })
 
     expect(result).toBe(join(appPath, 'drizzle'))
+  })
+
+  it('falls back to cwd/drizzle when direct desktop build startup uses out/main as appPath', () => {
+    const root = mkdtempSync(join(tmpdir(), 'hgcebjjx-migrations-dev-'))
+    const cwd = join(root, 'workspace')
+    const appPath = join(cwd, 'out', 'main')
+    const cwdMigrations = join(cwd, 'drizzle')
+
+    try {
+      mkdirSync(join(cwdMigrations, 'meta'), { recursive: true })
+      writeFileSync(join(cwdMigrations, 'meta', '_journal.json'), '[]', 'utf8')
+
+      const result = resolveMigrationsFolder({
+        appPath,
+        resourcesPath: join(root, 'resources'),
+        isPackaged: false,
+        cwd
+      })
+
+      expect(result).toBe(cwdMigrations)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('prefers resources/drizzle in packaged mode and falls back to appPath/drizzle', () => {

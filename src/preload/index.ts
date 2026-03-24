@@ -1,7 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../main/ipc/contracts/capture'
+import { DASHBOARD_IPC_CHANNELS, type DashboardBridgeApi } from '../main/ipc/contracts/dashboard'
+import { OPS_IPC_CHANNELS, type OpsBridgeApi } from '../main/ipc/contracts/ops'
 import { PUBLISH_IPC_CHANNELS, type PublishBridgeApi } from '../main/ipc/contracts/publish'
 import { PRODUCTS_IPC_CHANNELS, type ProductBridgeApi } from '../main/ipc/contracts/products'
+import { SETTINGS_IPC_CHANNELS, type SettingsBridgeApi } from '../main/ipc/contracts/settings'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../main/ipc/contracts/stores'
 
 const storeBridge: StoreBridgeApi = {
@@ -33,7 +36,25 @@ const publishBridge: PublishBridgeApi = {
   retryPublishRecord: (publishRecordId) => ipcRenderer.invoke(PUBLISH_IPC_CHANNELS.retry, { publishRecordId })
 }
 
+const dashboardBridge: DashboardBridgeApi = {
+  getSummary: () => ipcRenderer.invoke(DASHBOARD_IPC_CHANNELS.summary)
+}
+
+const opsBridge: OpsBridgeApi = {
+  getDiagnostics: (query) => ipcRenderer.invoke(OPS_IPC_CHANNELS.diagnostics, query),
+  exportDiagnosticBundle: (payload) => ipcRenderer.invoke(OPS_IPC_CHANNELS.exportBundle, payload)
+}
+
+const settingsBridge: SettingsBridgeApi = {
+  getPathSettings: () => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.getPaths),
+  savePathSettings: (payload) => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.savePaths, payload),
+  getBackupManifest: () => ipcRenderer.invoke(SETTINGS_IPC_CHANNELS.backupManifest)
+}
+
 contextBridge.exposeInMainWorld('storeBridge', storeBridge)
 contextBridge.exposeInMainWorld('captureBridge', captureBridge)
 contextBridge.exposeInMainWorld('productBridge', productBridge)
 contextBridge.exposeInMainWorld('publishBridge', publishBridge)
+contextBridge.exposeInMainWorld('dashboardBridge', dashboardBridge)
+contextBridge.exposeInMainWorld('opsBridge', opsBridge)
+contextBridge.exposeInMainWorld('settingsBridge', settingsBridge)

@@ -6,7 +6,7 @@ import { openAppDatabase } from '../../../src/main/db/client'
 import type { AppDatabaseConnection } from '../../../src/main/db/client'
 
 describe('openAppDatabase', () => {
-  it('ensures app paths and applies schema migrations on a fresh install', () => {
+  it('在全新安装时创建数据目录并应用迁移', () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-db-'))
     const migrationsFolder = join(process.cwd(), 'drizzle')
     let client: AppDatabaseConnection | null = null
@@ -52,7 +52,36 @@ describe('openAppDatabase', () => {
     }
   })
 
-  it('closes sqlite connection if migration application fails', () => {
+  it('支持使用显式路径配置打开数据库', () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-db-explicit-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(
+        {
+          rootDir,
+          dataRootPath: join(rootDir, 'runtime-data'),
+          dbPath: join(rootDir, 'runtime-data', 'app.db'),
+          imageRootPath: join(rootDir, 'runtime-images'),
+          snapshotRootPath: join(rootDir, 'runtime-snapshots'),
+          logRootPath: join(rootDir, 'runtime-logs'),
+          backupRootPath: join(rootDir, 'runtime-backups')
+        },
+        { migrationsFolder }
+      )
+
+      expect(existsSync(join(rootDir, 'runtime-data'))).toBe(true)
+      expect(existsSync(join(rootDir, 'runtime-images'))).toBe(true)
+      expect(existsSync(client.paths.dbPath)).toBe(true)
+      expect(client.paths.dataRootPath).toBe(join(rootDir, 'runtime-data'))
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  it('在迁移失败时关闭 sqlite 连接', () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-db-fail-'))
 
     try {
