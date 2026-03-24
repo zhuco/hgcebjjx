@@ -11,9 +11,12 @@ import { createPddAuthService } from '../../../src/main/platform/targets/pdd/pdd
 import type { AppDatabaseConnection } from '../../../src/main/db/client'
 import type { TaskQueue } from '../../../src/main/tasks/queue'
 
-const { ipcHandlers, safeStorageState } = vi.hoisted(() => {
+const { ipcHandlers, appState, safeStorageState } = vi.hoisted(() => {
   return {
     ipcHandlers: new Map<string, (...args: unknown[]) => unknown>(),
+    appState: {
+      isPackaged: false
+    },
     safeStorageState: {
       available: false,
       encryptString: (token: string) => Buffer.from(`safe:${token}`, 'utf8'),
@@ -36,6 +39,7 @@ vi.mock('electron', () => {
   }
 
   return {
+    app: appState,
     safeStorage,
     ipcMain: {
       handle: (channel: string, handler: (...args: unknown[]) => unknown) => {
@@ -68,6 +72,7 @@ function createTaskQueueStub(): TaskQueue {
 }
 
 beforeEach(() => {
+  appState.isPackaged = false
   safeStorageState.available = false
   safeStorageState.encryptString = (token: string) => Buffer.from(`safe:${token}`, 'utf8')
   safeStorageState.decryptString = (value: Buffer) => {
@@ -96,6 +101,19 @@ describe('safe token storage', () => {
 
   it('rejects unknown token envelope formats', () => {
     expect(() => decryptToken('mystery:payload')).toThrow(/unsupported token storage format/i)
+  })
+
+  it('fails closed in packaged or production runtime when safeStorage is unavailable', () => {
+    const originalNodeEnv = process.env.NODE_ENV
+    process.env.NODE_ENV = 'production'
+    appState.isPackaged = true
+
+    try {
+      expect(() => encryptToken('token-prod')).toThrow(/safeStorage is unavailable/i)
+    } finally {
+      process.env.NODE_ENV = originalNodeEnv
+      appState.isPackaged = false
+    }
   })
 })
 

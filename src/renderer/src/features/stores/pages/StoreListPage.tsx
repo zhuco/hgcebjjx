@@ -11,7 +11,9 @@ const platformLabelMap: Record<StoreRecord['platform'], string> = {
 }
 
 const fallbackBridge: StoreBridgeApi = {
-  listStores: async () => [],
+  listStores: async () => {
+    throw new Error('storeBridge is not available in renderer context')
+  },
   createDemoStore: async () => {
     throw new Error('storeBridge is not available in renderer context')
   },

@@ -1,4 +1,4 @@
-import { safeStorage } from 'electron'
+import { app, safeStorage } from 'electron'
 
 const SAFE_TOKEN_PREFIX = 'safe:v1:'
 const PLAIN_TOKEN_PREFIX = 'plain:v1:'
@@ -7,6 +7,19 @@ const BASE64_PAYLOAD_PATTERN =
 
 function canUseElectronSafeStorage(): boolean {
   return Boolean(safeStorage?.isEncryptionAvailable?.())
+}
+
+function canUsePlainFallback(): boolean {
+  if (process.env.HGCEBJJX_ALLOW_PLAIN_TOKEN_FALLBACK === '1') {
+    return true
+  }
+
+  if (process.env.NODE_ENV === 'test') {
+    return true
+  }
+
+  const isProductionRuntime = process.env.NODE_ENV === 'production' || app?.isPackaged === true
+  return !isProductionRuntime
 }
 
 function decodeBase64Strict(base64Payload: string, field: string): Buffer {
@@ -21,6 +34,10 @@ export function encryptToken(token: string): string {
   if (canUseElectronSafeStorage()) {
     const encrypted = safeStorage.encryptString(token).toString('base64')
     return `${SAFE_TOKEN_PREFIX}${encrypted}`
+  }
+
+  if (!canUsePlainFallback()) {
+    throw new Error('safeStorage is unavailable and plain token fallback is disabled')
   }
 
   // Non-production fallback for environments without OS-level secret storage.
