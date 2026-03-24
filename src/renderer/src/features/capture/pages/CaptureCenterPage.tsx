@@ -21,6 +21,12 @@ const fallbackBridge: CaptureBridgeApi = {
   },
   listCaptureHistory: async () => {
     throw new Error('captureBridge is not available in renderer context')
+  },
+  previewBatchCapture: async () => {
+    throw new Error('captureBridge is not available in renderer context')
+  },
+  submitBatchCapture: async () => {
+    throw new Error('captureBridge is not available in renderer context')
   }
 }
 

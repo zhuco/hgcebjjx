@@ -58,7 +58,9 @@ describe('preload shell boundary', () => {
     expect(captureBridgeCall?.[1]).toEqual(
       expect.objectContaining({
         submitCapture: expect.any(Function),
-        listCaptureHistory: expect.any(Function)
+        listCaptureHistory: expect.any(Function),
+        previewBatchCapture: expect.any(Function),
+        submitBatchCapture: expect.any(Function)
       })
     )
     const captureBridge = captureBridgeCall?.[1] as CaptureBridgeApi
@@ -135,6 +137,15 @@ describe('preload shell boundary', () => {
     await storeBridge.refreshAuthorization('1')
     await captureBridge.submitCapture({ sourceUrl: 'https://item.taobao.com/item.htm?id=1' })
     await captureBridge.listCaptureHistory()
+    await captureBridge.previewBatchCapture({
+      mode: 'manual',
+      manualUrlsText: 'https://item.taobao.com/item.htm?id=10001'
+    })
+    await captureBridge.submitBatchCapture({
+      sessionId: 'session-1',
+      duplicatePolicy: 'skip',
+      selectedItemIds: ['item-1']
+    })
     await productBridge.listProducts()
     await productBridge.getProductDetail('1')
     await productBridge.updateProduct({
@@ -189,6 +200,15 @@ describe('preload shell boundary', () => {
       sourceUrl: 'https://item.taobao.com/item.htm?id=1'
     })
     expect(invokeMock).toHaveBeenCalledWith(CAPTURE_IPC_CHANNELS.listHistory)
+    expect(invokeMock).toHaveBeenCalledWith(CAPTURE_IPC_CHANNELS.previewBatch, {
+      mode: 'manual',
+      manualUrlsText: 'https://item.taobao.com/item.htm?id=10001'
+    })
+    expect(invokeMock).toHaveBeenCalledWith(CAPTURE_IPC_CHANNELS.submitBatch, {
+      sessionId: 'session-1',
+      duplicatePolicy: 'skip',
+      selectedItemIds: ['item-1']
+    })
     expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.list)
     expect(invokeMock).toHaveBeenCalledWith(PRODUCTS_IPC_CHANNELS.detail, {
       productId: '1'

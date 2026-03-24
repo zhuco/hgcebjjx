@@ -19,7 +19,9 @@ const storeBridge: StoreBridgeApi = {
 
 const captureBridge: CaptureBridgeApi = {
   submitCapture: (payload) => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.submit, payload),
-  listCaptureHistory: () => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.listHistory)
+  listCaptureHistory: () => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.listHistory),
+  previewBatchCapture: (payload) => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.previewBatch, payload),
+  submitBatchCapture: (payload) => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.submitBatch, payload)
 }
 
 const productBridge: ProductBridgeApi = {
