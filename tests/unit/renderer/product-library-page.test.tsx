@@ -82,7 +82,10 @@ describe('ProductLibraryPage', () => {
               source: 'manual'
             }
           ],
-          matchedRules: ['默认品牌规则']
+          matchedRules: ['默认品牌规则'],
+          recommendedActions: [],
+          blockReasons: [],
+          missingFields: []
         }
       ]
     ])

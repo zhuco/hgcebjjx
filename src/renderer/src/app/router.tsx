@@ -1,6 +1,7 @@
 import { Navigate, createHashRouter } from 'react-router-dom'
 import { CaptureCenterPage } from '../features/capture/pages/CaptureCenterPage'
 import { ProductLibraryPage } from '../features/products/pages/ProductLibraryPage'
+import { RuleCenterPage } from '../features/rules/pages/RuleCenterPage'
 import { StoreListPage } from '../features/stores/pages/StoreListPage'
 import { DesktopLayout } from './layout/DesktopLayout'
 
@@ -16,6 +17,7 @@ export const appRouter = createHashRouter([
       { index: true, element: <PlaceholderPage title="首页仪表盘" /> },
       { path: 'capture', element: <CaptureCenterPage /> },
       { path: 'products', element: <ProductLibraryPage /> },
+      { path: 'rules', element: <RuleCenterPage /> },
       { path: 'publish', element: <PlaceholderPage title="发布中心" /> },
       { path: 'stores', element: <StoreListPage /> },
       { path: '*', element: <Navigate to="/" replace /> }

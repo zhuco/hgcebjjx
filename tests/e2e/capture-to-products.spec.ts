@@ -1,8 +1,6 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { execSync } from 'node:child_process'
 import BetterSqlite3 from 'better-sqlite3'
 import { test, expect } from '@playwright/test'
 import type { AppDatabaseConnection } from '../../src/main/db/client'
@@ -10,84 +8,13 @@ import { openAppDatabase } from '../../src/main/db/client'
 import { CAPTURE_IPC_CHANNELS } from '../../src/main/ipc/contracts/capture'
 import { createTaskQueue } from '../../src/main/tasks/queue'
 import { captureFromSourceUrl, listCaptureHistory } from '../../src/main/tasks/capture-task'
-
-let buildChecked = false
-
-function ensureBuiltArtifacts() {
-  if (buildChecked && existsSync(join(process.cwd(), 'out', 'main', 'index.js'))) {
-    return
-  }
-
-  execSync('npm run build', { cwd: process.cwd(), stdio: 'inherit' })
-  buildChecked = true
-}
-
-function resolveContentType(filePath: string): string {
-  if (filePath.endsWith('.html')) return 'text/html; charset=utf-8'
-  if (filePath.endsWith('.js') || filePath.endsWith('.mjs')) return 'text/javascript; charset=utf-8'
-  if (filePath.endsWith('.css')) return 'text/css; charset=utf-8'
-  if (filePath.endsWith('.json')) return 'application/json; charset=utf-8'
-  if (filePath.endsWith('.svg')) return 'image/svg+xml'
-  if (filePath.endsWith('.png')) return 'image/png'
-  if (filePath.endsWith('.jpg') || filePath.endsWith('.jpeg')) return 'image/jpeg'
-  if (filePath.endsWith('.woff2')) return 'font/woff2'
-  return 'application/octet-stream'
-}
-
-async function startStaticRendererServer(rootDir: string): Promise<{ origin: string; close: () => Promise<void> }> {
-  const normalizedRoot = rootDir.replace(/[\\/]+$/, '')
-  const server: Server = createServer((request, response) => {
-    const requestUrl = request.url ?? '/'
-    const urlPath = decodeURIComponent(new URL(requestUrl, 'http://127.0.0.1').pathname)
-    const relativePath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '')
-    const filePath = join(normalizedRoot, relativePath)
-    const safePrefix = normalizedRoot.toLowerCase()
-    if (!filePath.toLowerCase().startsWith(safePrefix)) {
-      response.writeHead(403).end('Forbidden')
-      return
-    }
-
-    try {
-      const stats = statSync(filePath)
-      const finalPath = stats.isDirectory() ? join(filePath, 'index.html') : filePath
-      const file = readFileSync(finalPath)
-      response.writeHead(200, { 'content-type': resolveContentType(finalPath) })
-      response.end(file)
-    } catch {
-      response.writeHead(404).end('Not Found')
-    }
-  })
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve())
-  })
-
-  const address = server.address()
-  if (!address || typeof address === 'string') {
-    throw new Error('Failed to bind renderer static server')
-  }
-
-  return {
-    origin: `http://127.0.0.1:${address.port}`,
-    close: async () => {
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => {
-          if (error) {
-            reject(error)
-            return
-          }
-          resolve()
-        })
-      })
-    }
-  }
-}
+import { ensureBuiltArtifacts, startStaticRendererServer } from './support/renderer-harness'
 
 test.describe('capture to products slice', () => {
   test.setTimeout(120_000)
 
   test('submits a source link in capture center and creates standard product records', async ({ page }) => {
-    ensureBuiltArtifacts()
+    await ensureBuiltArtifacts()
 
     const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-e2e-capture-ui-'))
     const migrationsFolder = join(process.cwd(), 'drizzle')

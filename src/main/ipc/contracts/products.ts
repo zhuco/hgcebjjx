@@ -36,6 +36,9 @@ export interface ProductDetailRecord extends ProductListItem {
   targetCategoryId: string | null
   fieldSources: ProductFieldSourceRecord[]
   matchedRules: string[]
+  recommendedActions: string[]
+  blockReasons: string[]
+  missingFields: string[]
 }
 
 export type ListProductsResult = ProductListItem[]

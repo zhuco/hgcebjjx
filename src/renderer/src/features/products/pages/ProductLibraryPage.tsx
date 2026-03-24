@@ -65,7 +65,7 @@ export function ProductLibraryPage() {
     mutationFn: (payload: BatchUpdateProductsPayload) => getProductBridge().batchUpdateProducts(payload),
     onSuccess: async (result, payload) => {
       if (payload.rerunPrecheck) {
-        messageApi.success(`已将 ${result.updatedCount} 个商品设为待重跑预检`)
+        messageApi.success(`已完成 ${result.updatedCount} 个商品的重跑预检`)
       } else {
         messageApi.success(`批量处理完成，影响 ${result.updatedCount} 个商品`)
       }

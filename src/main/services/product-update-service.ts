@@ -4,20 +4,19 @@ import { productAttributes, products } from '../db/schema'
 import type {
   BatchUpdateProductsPayload,
   BatchUpdateProductsResult,
-  ProductFieldSourceRecord,
   ProductPatch,
   UpdateProductPayload
 } from '../ipc/contracts/products'
-
-const ATTRIBUTE_KEYS = {
-  brand: 'brand',
-  targetCategoryId: 'targetCategoryId',
-  manualLocks: 'manualLocks',
-  fieldSources: 'fieldSources',
-  precheckStatus: 'precheckStatus'
-} as const
-
-type ProductAttributeMap = Map<string, string>
+import {
+  ATTRIBUTE_KEYS,
+  isBlank,
+  parseManualLocks,
+  toAttributeMap,
+  upsertProductAttribute,
+  writeFieldSources,
+  type ProductAttributeMap
+} from './product-attribute-helpers'
+import { rerunProductPrecheck } from './precheck/precheck-service'
 
 function parseProductIdStrict(productId: string | number): number {
   const normalized = typeof productId === 'string' ? productId.trim() : String(productId)
@@ -77,126 +76,9 @@ function normalizePatch(patch: ProductPatch | undefined): ProductPatch {
   }
 }
 
-function parseManualLocks(rawValue: string | undefined): string[] {
-  if (!rawValue) {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(rawValue) as unknown
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-
-    return parsed
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
-  } catch {
-    return []
-  }
-}
-
-function parseFieldSources(rawValue: string | undefined): ProductFieldSourceRecord[] {
-  if (!rawValue) {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(rawValue) as unknown
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-
-    return parsed.flatMap((item) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        return []
-      }
-
-      const record = item as Partial<ProductFieldSourceRecord>
-      if (typeof record.field !== 'string' || typeof record.source !== 'string') {
-        return []
-      }
-
-      return [
-        {
-          field: record.field,
-          source: record.source
-        }
-      ]
-    })
-  } catch {
-    return []
-  }
-}
-
-function toAttributeMap(
-  rows: Array<{ attributeKey: string; attributeValue: string }>
-): ProductAttributeMap {
-  const result = new Map<string, string>()
-  for (const row of rows) {
-    if (!result.has(row.attributeKey)) {
-      result.set(row.attributeKey, row.attributeValue)
-    }
-  }
-
-  return result
-}
-
-function isBlank(value: string | null | undefined): boolean {
-  return !value || value.trim().length === 0
-}
-
-function upsertProductAttribute(
-  tx: AppDatabase,
-  productId: number,
-  attributeKey: string,
-  attributeValue: string
-) {
-  tx.delete(productAttributes)
-    .where(and(eq(productAttributes.productId, productId), eq(productAttributes.attributeKey, attributeKey)))
-    .run()
-
-  tx.insert(productAttributes)
-    .values({
-      productId,
-      attributeKey,
-      attributeValue
-    })
-    .run()
-}
-
 interface ApplyPatchOptions {
   fieldSourceLabel: string
   onlyFillEmpty: boolean
-  rerunPrecheck: boolean
-}
-
-function writeFieldSources(
-  tx: AppDatabase,
-  productId: number,
-  attributeMap: ProductAttributeMap,
-  updates: Array<{ field: string; source: string }>
-) {
-  if (updates.length === 0) {
-    return
-  }
-
-  const currentFieldSources = parseFieldSources(attributeMap.get(ATTRIBUTE_KEYS.fieldSources))
-  const fieldSourceByField = new Map(currentFieldSources.map((item) => [item.field, item.source]))
-
-  for (const update of updates) {
-    fieldSourceByField.set(update.field, update.source)
-  }
-
-  const nextFieldSources = Array.from(fieldSourceByField.entries()).map(([field, source]) => ({
-    field,
-    source
-  }))
-  const serializedFieldSources = JSON.stringify(nextFieldSources)
-
-  upsertProductAttribute(tx, productId, ATTRIBUTE_KEYS.fieldSources, serializedFieldSources)
-  attributeMap.set(ATTRIBUTE_KEYS.fieldSources, serializedFieldSources)
 }
 
 function applyPatchToProduct(
@@ -302,15 +184,6 @@ function applyPatchToProduct(
     writeFieldSources(tx, productId, attributeMap, fieldSourceUpdates)
   }
 
-  if (options.rerunPrecheck) {
-    const currentPrecheckStatus = attributeMap.get(ATTRIBUTE_KEYS.precheckStatus)
-    if (currentPrecheckStatus !== '待重跑') {
-      upsertProductAttribute(tx, productId, ATTRIBUTE_KEYS.precheckStatus, '待重跑')
-      attributeMap.set(ATTRIBUTE_KEYS.precheckStatus, '待重跑')
-      hasAttributeChanges = true
-    }
-  }
-
   if (!hasProductChanges && hasAttributeChanges) {
     tx.update(products)
       .set({
@@ -351,13 +224,15 @@ export async function batchUpdateProducts(
     let currentUpdatedCount = 0
 
     for (const productId of productIds) {
-      const changed = applyPatchToProduct(tx, productId, patch, {
-        fieldSourceLabel: '批量编辑',
-        onlyFillEmpty: input.onlyFillEmpty === true,
-        rerunPrecheck
-      })
+      const patchChanged = hasPatchPayload
+        ? applyPatchToProduct(tx, productId, patch, {
+            fieldSourceLabel: '批量编辑',
+            onlyFillEmpty: input.onlyFillEmpty === true
+          })
+        : false
+      const precheckChanged = rerunPrecheck ? rerunProductPrecheck(tx, productId) : false
 
-      if (changed) {
+      if (patchChanged || precheckChanged) {
         currentUpdatedCount += 1
       }
     }
@@ -387,8 +262,7 @@ export async function updateProduct(
   db.transaction((tx) => {
     applyPatchToProduct(tx, productId, patch, {
       fieldSourceLabel: '手工编辑',
-      onlyFillEmpty: input.onlyFillEmpty === true,
-      rerunPrecheck: false
+      onlyFillEmpty: input.onlyFillEmpty === true
     })
   })
 

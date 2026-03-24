@@ -1,25 +1,16 @@
 import { desc, eq, inArray } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { productAttributes, products, sourceProducts, stores } from '../db/schema'
-import type {
-  ProductDetailRecord,
-  ProductFieldSourceRecord,
-  ProductListItem
-} from '../ipc/contracts/products'
+import type { ProductDetailRecord, ProductFieldSourceRecord, ProductListItem } from '../ipc/contracts/products'
 import type { SourcePlatform } from '../platform/sources/base-source-adapter'
 import { isInternalCaptureStoreName } from './internal-capture-store'
-
-const ATTRIBUTE_KEYS = {
-  brand: 'brand',
-  targetCategoryId: 'targetCategoryId',
-  manualLocks: 'manualLocks',
-  autoStatus: 'autoStatus',
-  precheckStatus: 'precheckStatus',
-  fieldSources: 'fieldSources',
-  matchedRules: 'matchedRules'
-} as const
-
-type ProductAttributeMap = Map<string, string>
+import {
+  ATTRIBUTE_KEYS,
+  parseFieldSourcesValue,
+  parseStringArrayValue,
+  toAttributeMap,
+  type ProductAttributeMap
+} from './product-attribute-helpers'
 
 interface ProductBaseRow {
   id: number
@@ -43,59 +34,6 @@ function parseProductIdStrict(productId: string | number): number {
   }
 
   return parsed
-}
-
-function parseStringArrayValue(rawValue: string | undefined): string[] {
-  if (!rawValue) {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(rawValue) as unknown
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-
-    return parsed
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0)
-  } catch {
-    return []
-  }
-}
-
-function parseFieldSourcesValue(rawValue: string | undefined): ProductFieldSourceRecord[] {
-  if (!rawValue) {
-    return []
-  }
-
-  try {
-    const parsed = JSON.parse(rawValue) as unknown
-    if (!Array.isArray(parsed)) {
-      return []
-    }
-
-    return parsed.flatMap((item) => {
-      if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        return []
-      }
-
-      const record = item as Partial<ProductFieldSourceRecord>
-      if (typeof record.field !== 'string' || typeof record.source !== 'string') {
-        return []
-      }
-
-      return [
-        {
-          field: record.field,
-          source: record.source
-        }
-      ]
-    })
-  } catch {
-    return []
-  }
 }
 
 function parseSourcePlatformFromRawPayload(rawPayload: string | null): SourcePlatform | null {
@@ -253,7 +191,10 @@ function toProductDetailRecord(row: ProductBaseRow, attributes: ProductAttribute
             manualLocks: listBase.manualLocks,
             hasSourceProduct: row.sourceProductId !== null
           }),
-    matchedRules: parseStringArrayValue(attributes.get(ATTRIBUTE_KEYS.matchedRules))
+    matchedRules: parseStringArrayValue(attributes.get(ATTRIBUTE_KEYS.matchedRules)),
+    recommendedActions: parseStringArrayValue(attributes.get(ATTRIBUTE_KEYS.recommendedActions)),
+    blockReasons: parseStringArrayValue(attributes.get(ATTRIBUTE_KEYS.blockReasons)),
+    missingFields: parseStringArrayValue(attributes.get(ATTRIBUTE_KEYS.missingFields))
   }
 }
 

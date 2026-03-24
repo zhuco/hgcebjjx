@@ -159,4 +159,85 @@ describe('product update service', () => {
       rmSync(rootDir, { recursive: true, force: true })
     }
   })
+
+  it('rerunPrecheck 会写回真实预检结果而不是占位状态', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-product-precheck-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+
+      client.sqlite
+        .prepare(
+          "INSERT INTO stores (name, platform, status) VALUES ('__internal_capture__taobao', 'pdd', 'active')"
+        )
+        .run()
+      const storeId = Number(client.sqlite.prepare('SELECT id FROM stores ORDER BY id DESC LIMIT 1').pluck().get())
+
+      client.sqlite
+        .prepare(
+          "INSERT INTO source_products (store_id, source_product_id, title, raw_payload) VALUES (?, 'tb-9001', '夏季透气运动鞋', ?)"
+        )
+        .run(
+          storeId,
+          JSON.stringify({
+            sourcePlatform: 'taobao',
+            sourceCategoryCode: 'tb-sneaker',
+            imageUrls: ['https://img.local/1.jpg']
+          })
+        )
+      const sourceProductId = Number(
+        client.sqlite.prepare('SELECT id FROM source_products ORDER BY id DESC LIMIT 1').pluck().get()
+      )
+
+      client.sqlite
+        .prepare(
+          "INSERT INTO products (source_product_id, title, normalized_title, description, status) VALUES (?, '夏季透气运动鞋', NULL, NULL, 'draft')"
+        )
+        .run(sourceProductId)
+      const productId = Number(client.sqlite.prepare('SELECT id FROM products ORDER BY id DESC LIMIT 1').pluck().get())
+
+      client.sqlite
+        .prepare(
+          "INSERT INTO category_mappings (source_category_code, target_platform, target_category_code) VALUES ('tb-sneaker', 'pdd', 'pdd-shoes')"
+        )
+        .run()
+      client.sqlite
+        .prepare(
+          "INSERT INTO default_value_rules (target_field, default_value, enabled) VALUES ('brand', '平台通用品牌', 1)"
+        )
+        .run()
+
+      const result = await batchUpdateProducts(client.db, {
+        productIds: [String(productId)],
+        rerunPrecheck: true
+      })
+
+      expect(result.updatedCount).toBe(1)
+
+      const attrs = client.sqlite
+        .prepare(
+          `
+            SELECT attribute_key AS attributeKey, attribute_value AS attributeValue
+            FROM product_attributes
+            WHERE product_id = ?
+            ORDER BY id ASC
+          `
+        )
+        .all(productId) as Array<{ attributeKey: string; attributeValue: string }>
+
+      const attrMap = new Map(attrs.map((item) => [item.attributeKey, item.attributeValue]))
+      expect(attrMap.get('targetCategoryId')).toBe('pdd-shoes')
+      expect(attrMap.get('brand')).toBe('平台通用品牌')
+      expect(attrMap.get('precheckStatus')).toContain('green')
+      expect(attrMap.get('matchedRules')).toContain('历史类目映射')
+      expect(attrMap.get('matchedRules')).toContain('默认值规则')
+      expect(attrMap.get('fieldSources')).toContain('自动补全')
+      expect(attrMap.get('recommendedActions')).toContain('建议抽检主图与价格')
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

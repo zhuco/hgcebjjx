@@ -24,6 +24,12 @@ const manualLockOptions = [
   { label: '目标类目', value: 'targetCategoryId' }
 ]
 
+const fieldLabelMap: Record<string, string> = {
+  title: '标题',
+  brand: '品牌',
+  targetCategoryId: '目标类目'
+}
+
 const platformLabelMap = {
   taobao: '淘宝',
   pdd: '拼多多',
@@ -37,6 +43,10 @@ function renderPlatform(platform: ProductDetailRecord['sourcePlatform']) {
   }
 
   return platformLabelMap[platform]
+}
+
+function renderFieldLabel(field: string) {
+  return fieldLabelMap[field] ?? field
 }
 
 export function ProductDetailDrawer({
@@ -167,6 +177,47 @@ export function ProductDetailDrawer({
             product?.matchedRules.map((rule) => <Tag key={rule}>{rule}</Tag>)
           ) : (
             <Typography.Text type="secondary">暂无规则命中</Typography.Text>
+          )}
+        </Space>
+
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          待补字段
+        </Typography.Title>
+        <Space wrap>
+          {(product?.missingFields.length ?? 0) > 0 ? (
+            product?.missingFields.map((field) => <Tag key={field}>{renderFieldLabel(field)}</Tag>)
+          ) : (
+            <Typography.Text type="secondary">当前无必填缺口</Typography.Text>
+          )}
+        </Space>
+
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          阻塞原因
+        </Typography.Title>
+        <Space wrap>
+          {(product?.blockReasons.length ?? 0) > 0 ? (
+            product?.blockReasons.map((reason) => (
+              <Tag key={reason} color="error">
+                {reason}
+              </Tag>
+            ))
+          ) : (
+            <Typography.Text type="secondary">当前无阻塞项</Typography.Text>
+          )}
+        </Space>
+
+        <Typography.Title level={5} style={{ margin: 0 }}>
+          建议动作
+        </Typography.Title>
+        <Space wrap>
+          {(product?.recommendedActions.length ?? 0) > 0 ? (
+            product?.recommendedActions.map((action) => (
+              <Tag key={action} color="processing">
+                {action}
+              </Tag>
+            ))
+          ) : (
+            <Typography.Text type="secondary">暂无建议动作</Typography.Text>
           )}
         </Space>
 
