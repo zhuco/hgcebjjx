@@ -109,7 +109,6 @@ export async function ingestCapturedProduct(
   input: NormalizedCapturedProduct,
   options: IngestCapturedProductOptions
 ): Promise<IngestCapturedProductResult> {
-  const rawPayload = parseRawPayload(input.rawPayloadJson)
   const createdArtifactPaths: string[] = []
 
   const cleanupArtifacts = () => {
@@ -122,36 +121,37 @@ export async function ingestCapturedProduct(
     }
   }
 
-  mkdirSync(options.paths.snapshotRootPath, { recursive: true })
-  const snapshotPath = resolveSnapshotPath(input, options.paths)
-  const snapshotHtml = resolveSnapshotHtml(input, rawPayload)
-  writeFileSync(snapshotPath, snapshotHtml, 'utf8')
-  createdArtifactPaths.push(snapshotPath)
-
-  const imageUrls = resolveImageUrls(rawPayload)
-  const downloadedImagePaths: string[] = []
-  for (const [index, imageUrl] of imageUrls.entries()) {
-    const localPath = await runImageDownloadTask({
-      sourcePlatform: input.sourcePlatform,
-      sourceProductId: input.sourceProductId,
-      imageUrl,
-      imageRootPath: options.paths.imageRootPath,
-      index: index + 1
-    })
-    downloadedImagePaths.push(localPath)
-    createdArtifactPaths.push(localPath)
-  }
-
-  const enrichedPayload: RawPayloadShape = {
-    ...rawPayload,
-    sourcePlatform: input.sourcePlatform,
-    sourceUrl: input.sourceUrl,
-    sourceProductId: input.sourceProductId,
-    title: input.title,
-    downloadedImagePaths
-  }
-
   try {
+    const rawPayload = parseRawPayload(input.rawPayloadJson)
+    mkdirSync(options.paths.snapshotRootPath, { recursive: true })
+    const snapshotPath = resolveSnapshotPath(input, options.paths)
+    const snapshotHtml = resolveSnapshotHtml(input, rawPayload)
+    writeFileSync(snapshotPath, snapshotHtml, 'utf8')
+    createdArtifactPaths.push(snapshotPath)
+
+    const imageUrls = resolveImageUrls(rawPayload)
+    const downloadedImagePaths: string[] = []
+    for (const [index, imageUrl] of imageUrls.entries()) {
+      const localPath = await runImageDownloadTask({
+        sourcePlatform: input.sourcePlatform,
+        sourceProductId: input.sourceProductId,
+        imageUrl,
+        imageRootPath: options.paths.imageRootPath,
+        index: index + 1
+      })
+      downloadedImagePaths.push(localPath)
+      createdArtifactPaths.push(localPath)
+    }
+
+    const enrichedPayload: RawPayloadShape = {
+      ...rawPayload,
+      sourcePlatform: input.sourcePlatform,
+      sourceUrl: input.sourceUrl,
+      sourceProductId: input.sourceProductId,
+      title: input.title,
+      downloadedImagePaths
+    }
+
     return options.db.transaction((tx) => {
       const storeId = ensureCaptureStoreId(tx, input.sourcePlatform)
 

@@ -8,6 +8,7 @@ import { registerIpcRoutes } from '../../../src/main/ipc/router'
 import { decryptToken, encryptToken } from '../../../src/main/security/safe-storage'
 import { createDouyinAuthService } from '../../../src/main/platform/targets/douyin/douyin-auth-service'
 import { createPddAuthService } from '../../../src/main/platform/targets/pdd/pdd-auth-service'
+import { INTERNAL_CAPTURE_STORE_NAME_PREFIX } from '../../../src/main/services/internal-capture-store'
 import type { AppDatabaseConnection } from '../../../src/main/db/client'
 import type { TaskQueue } from '../../../src/main/tasks/queue'
 
@@ -237,6 +238,9 @@ describe('store persistence and CRUD foundation', () => {
       await expect(updateHandler?.({}, { storeId: `${created.id}abc`, name: 'bad' })).rejects.toThrow(
         /invalid store id/i
       )
+      await expect(
+        updateHandler?.({}, { storeId: created.id, name: `${INTERNAL_CAPTURE_STORE_NAME_PREFIX}manual` })
+      ).rejects.toThrow(/reserved/i)
       await expect(updateHandler?.({}, { storeId: created.id })).rejects.toThrow(/invalid payload/i)
       await expect(deleteHandler?.({}, { storeId: `${created.id}x` })).rejects.toThrow(/invalid store id/i)
       await expect(authUrlHandler?.({}, { storeId: '' })).rejects.toThrow(/invalid store id/i)

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -135,6 +135,56 @@ describe('captured product ingestion', () => {
       expect(snapshotRows.count).toBe(0)
       expect(readdirSync(client.paths.snapshotRootPath).length).toBe(0)
       expect(readdirSync(client.paths.imageRootPath).length).toBe(0)
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  it('cleans up snapshot artifact when image preparation fails before transaction begins', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-ingestion-pretx-fail-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      const imageRootBlockerPath = join(rootDir, 'image-root-blocker')
+      writeFileSync(imageRootBlockerPath, 'not-a-directory', 'utf8')
+
+      await expect(
+        ingestCapturedProduct(
+          {
+            sourcePlatform: 'taobao',
+            sourceProductId: 'tb-pretx-fail-1',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=50002',
+            title: '预事务失败商品',
+            rawPayloadJson: JSON.stringify({
+              sourcePlatform: 'taobao',
+              sourceUrl: 'https://item.taobao.com/item.htm?id=50002',
+              snapshotHtml: '<html><body>snapshot-before-image</body></html>',
+              imageUrls: ['https://img.local/fail-pretx-1.jpg']
+            })
+          },
+          {
+            db: client.db,
+            paths: {
+              ...client.paths,
+              imageRootPath: imageRootBlockerPath
+            }
+          }
+        )
+      ).rejects.toThrow()
+
+      const sourceRows = client.sqlite
+        .prepare('SELECT count(*) AS count FROM source_products')
+        .get() as { count: number }
+      const snapshotRows = client.sqlite
+        .prepare('SELECT count(*) AS count FROM source_snapshots')
+        .get() as { count: number }
+
+      expect(sourceRows.count).toBe(0)
+      expect(snapshotRows.count).toBe(0)
+      expect(readdirSync(client.paths.snapshotRootPath).length).toBe(0)
     } finally {
       client?.sqlite.close()
       rmSync(rootDir, { recursive: true, force: true })

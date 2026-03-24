@@ -98,6 +98,9 @@ function parseUpdateStorePayload(payload: unknown): { storeId: string; storeIdNu
   if (!trimmedName) {
     throw new Error('Store name is required')
   }
+  if (isInternalCaptureStoreName(trimmedName)) {
+    throw new Error('Store name uses reserved internal prefix')
+  }
 
   return {
     storeId,
