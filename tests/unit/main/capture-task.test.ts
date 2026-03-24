@@ -6,6 +6,7 @@ import type { AppDatabaseConnection } from '../../../src/main/db/client'
 import { openAppDatabase } from '../../../src/main/db/client'
 import { captureFromSourceUrl } from '../../../src/main/tasks/capture-task'
 import { createTaskQueue } from '../../../src/main/tasks/queue'
+import type { TaskQueue } from '../../../src/main/tasks/queue'
 
 describe('capture task processing', () => {
   it('does not consume or mutate unrelated queued tasks', async () => {
@@ -43,6 +44,108 @@ describe('capture task processing', () => {
         status: 'queued',
         retryCount: 0
       })
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns success when target task was already processed by another worker', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-capture-task-concurrency-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      const insertedStore = client.sqlite
+        .prepare("INSERT INTO stores (name, platform, status) VALUES ('system-capture', 'pdd', 'active')")
+        .run()
+      const storeId = Number(insertedStore.lastInsertRowid)
+
+      const insertedSource = client.sqlite
+        .prepare(
+          `INSERT INTO source_products (store_id, source_product_id, title, raw_payload)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(
+          storeId,
+          'tb-remote-1',
+          '并发商品',
+          JSON.stringify({
+            sourcePlatform: 'taobao',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=60001',
+            captureTaskId: 'task-capture-remote',
+            downloadedImagePaths: []
+          })
+        )
+      const sourceProductRowId = Number(insertedSource.lastInsertRowid)
+
+      client.sqlite
+        .prepare('INSERT INTO source_snapshots (source_product_id, snapshot_path) VALUES (?, ?)')
+        .run(sourceProductRowId, join(client.paths.snapshotRootPath, 'snapshot-existing.html'))
+      const insertedProduct = client.sqlite
+        .prepare(
+          `INSERT INTO products (source_product_id, title, normalized_title, description, status)
+           VALUES (?, ?, NULL, NULL, 'draft')`
+        )
+        .run(sourceProductRowId, '并发商品')
+      const productRowId = Number(insertedProduct.lastInsertRowid)
+
+      const queueStub: TaskQueue = {
+        enqueue: async () => ({
+          id: 'task-capture-remote',
+          type: 'capture',
+          entityId: JSON.stringify({ sourceUrl: 'https://item.taobao.com/item.htm?id=60001' }),
+          status: 'queued',
+          retryCount: 0,
+          lastError: null,
+          startedAt: null,
+          completedAt: null,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        get: async () => ({
+          id: 'task-capture-remote',
+          type: 'capture',
+          entityId: JSON.stringify({ sourceUrl: 'https://item.taobao.com/item.htm?id=60001' }),
+          status: 'succeeded',
+          retryCount: 0,
+          lastError: null,
+          startedAt: '2026-01-01T00:00:00.000Z',
+          completedAt: '2026-01-01T00:00:00.000Z',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }),
+        startNext: async () => null,
+        startNextByType: async () => null,
+        startById: async () => null,
+        markSucceeded: async () => {
+          throw new Error('should not be called in this test')
+        },
+        markFailed: async () => {
+          throw new Error('should not be called in this test')
+        },
+        cancel: async () => {
+          throw new Error('should not be called in this test')
+        },
+        list: async () => []
+      }
+
+      const result = await captureFromSourceUrl(
+        {
+          sourceUrl: 'https://item.taobao.com/item.htm?id=60001'
+        },
+        {
+          db: client.db,
+          paths: client.paths,
+          taskQueue: queueStub
+        }
+      )
+
+      expect(result.taskId).toBe('task-capture-remote')
+      expect(result.sourceProductId).toBe(sourceProductRowId)
+      expect(result.productId).toBe(productRowId)
+      expect(result.sourceUrl).toBe('https://item.taobao.com/item.htm?id=60001')
     } finally {
       client?.sqlite.close()
       rmSync(rootDir, { recursive: true, force: true })

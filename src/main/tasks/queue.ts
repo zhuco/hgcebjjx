@@ -7,8 +7,10 @@ import { toPersistedTask, type PublishTaskRow } from './persisted-task'
 
 export interface TaskQueue {
   enqueue(input: EnqueueTaskInput): Promise<PersistedTask>
+  get(taskId: string): Promise<PersistedTask | null>
   startNext(): Promise<PersistedTask | null>
   startNextByType(taskType: string): Promise<PersistedTask | null>
+  startById(taskId: string): Promise<PersistedTask | null>
   markSucceeded(taskId: string): Promise<PersistedTask>
   markFailed(taskId: string, errorMessage?: string): Promise<PersistedTask>
   cancel(taskId: string): Promise<PersistedTask>
@@ -98,12 +100,31 @@ export function createTaskQueue({ db }: CreateTaskQueueOptions): TaskQueue {
       return task
     },
 
+    async get(taskId) {
+      return getTaskById(db, taskId)
+    },
+
     async startNext() {
       return claimNextQueuedTask()
     },
 
     async startNextByType(taskType) {
       return claimNextQueuedTask(taskType)
+    },
+
+    async startById(taskId) {
+      const claimedRows = await db
+        .update(publishTasks)
+        .set({
+          status: 'running',
+          startedAt: sql`CURRENT_TIMESTAMP`,
+          updatedAt: sql`CURRENT_TIMESTAMP`
+        })
+        .where(and(eq(publishTasks.id, taskId), eq(publishTasks.status, 'queued')))
+        .returning()
+
+      const claimed = claimedRows.at(0)
+      return claimed ? toPersistedTask(claimed) : null
     },
 
     async markSucceeded(taskId) {

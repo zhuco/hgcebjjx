@@ -8,6 +8,10 @@ import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
 import type { TargetAuthService } from '../platform/targets/base-target-adapter'
 import { encryptToken } from '../security/safe-storage'
 import {
+  INTERNAL_CAPTURE_STORE_NAME_PREFIX,
+  isInternalCaptureStoreName
+} from '../services/internal-capture-store'
+import {
   captureFromSourceUrl,
   listCaptureHistory,
   type CaptureTaskPayload
@@ -129,7 +133,7 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
   async function requireStoreById(storeIdNumber: number, storeId: string) {
     const rows = await db.select().from(stores).where(eq(stores.id, storeIdNumber)).limit(1)
     const store = rows.at(0)
-    if (!store) {
+    if (!store || isInternalCaptureStoreName(store.name)) {
       throw new Error(`Store not found: ${storeId}`)
     }
     return store
@@ -157,7 +161,11 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
   }
 
   async function listStores(): Promise<ListStoresResult> {
-    const storeRows = await db.select().from(stores).orderBy(desc(stores.createdAt))
+    const storeRows = await db
+      .select()
+      .from(stores)
+      .where(sql`${stores.name} NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
+      .orderBy(desc(stores.createdAt))
     return Promise.all(storeRows.map((storeRow) => toStoreRecord(storeRow)))
   }
 
@@ -199,8 +207,11 @@ export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOpt
   })
 
   ipcMain.handle(STORES_IPC_CHANNELS.createDemoStore, async () => {
-    const countRows = await db.select({ count: sql<number>`count(*)` }).from(stores)
-    const nextIndex = Number(countRows.at(0)?.count ?? 0) + 1
+    const visibleStores = await db
+      .select({ name: stores.name })
+      .from(stores)
+      .where(sql`${stores.name} NOT LIKE ${`${INTERNAL_CAPTURE_STORE_NAME_PREFIX}%`}`)
+    const nextIndex = visibleStores.length + 1
     const platform: StorePlatform = nextIndex % 2 === 0 ? 'douyin' : 'pdd'
     const authService = authServices[platform]
 

@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, inArray, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { products, sourceProducts, sourceSnapshots } from '../db/schema'
 import { createA1688CaptureService } from '../platform/sources/1688/a1688-capture-service'
@@ -44,6 +44,37 @@ export interface CaptureTaskRuntime extends IngestCapturedProductOptions {
   adapters?: Partial<Record<SourcePlatform, SourceCaptureService>>
 }
 
+const terminalStatuses: ReadonlySet<string> = new Set(['succeeded', 'failed', 'paused'])
+
+function platformHostMatches(sourcePlatform: SourcePlatform, hostname: string): boolean {
+  const matchers: Record<SourcePlatform, string[]> = {
+    taobao: ['taobao'],
+    pdd: ['yangkeduo', 'pinduoduo', 'pdd'],
+    '1688': ['1688'],
+    douyin: ['douyin']
+  }
+
+  return matchers[sourcePlatform].some((token) => hostname.includes(token))
+}
+
+function validateSourceUrl(sourceUrl: string, sourcePlatform?: SourcePlatform): string {
+  let parsedUrl: URL
+  try {
+    parsedUrl = new URL(sourceUrl)
+  } catch {
+    throw new Error(`Invalid source URL: ${sourceUrl}`)
+  }
+
+  const hostname = parsedUrl.hostname.toLowerCase()
+  if (sourcePlatform && !platformHostMatches(sourcePlatform, hostname)) {
+    throw new Error(
+      `Provided sourcePlatform "${sourcePlatform}" does not match source URL host "${hostname}"`
+    )
+  }
+
+  return parsedUrl.toString()
+}
+
 function parseCaptureTaskEntity(entityId: string): CaptureTaskPayload {
   try {
     const parsed = JSON.parse(entityId) as unknown
@@ -57,8 +88,10 @@ function parseCaptureTaskEntity(entityId: string): CaptureTaskPayload {
     if (payload.sourcePlatform && !['taobao', 'pdd', '1688', 'douyin'].includes(payload.sourcePlatform)) {
       throw new Error(`unsupported source platform: ${payload.sourcePlatform}`)
     }
+    const normalizedSourceUrl = validateSourceUrl(payload.sourceUrl.trim(), payload.sourcePlatform)
+
     return {
-      sourceUrl: payload.sourceUrl.trim(),
+      sourceUrl: normalizedSourceUrl,
       sourcePlatform: payload.sourcePlatform
     }
   } catch (error) {
@@ -115,7 +148,27 @@ async function runOneCaptureTask(
   }
 
   const capturedProduct: NormalizedCapturedProduct = await adapter.capture(payload.sourceUrl)
-  const ingestionResult = await ingestCapturedProduct(capturedProduct, {
+  const rawPayload = (() => {
+    try {
+      const parsed = JSON.parse(capturedProduct.rawPayloadJson) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
+    } catch {
+      // Keep compatibility with malformed fixture payloads.
+    }
+    return {}
+  })()
+  const ingestionInput: NormalizedCapturedProduct = {
+    ...capturedProduct,
+    rawPayloadJson: JSON.stringify({
+      ...rawPayload,
+      captureTaskId: taskId,
+      sourcePlatform,
+      sourceUrl: payload.sourceUrl
+    })
+  }
+  const ingestionResult = await ingestCapturedProduct(ingestionInput, {
     db: runtime.db,
     paths: runtime.paths
   })
@@ -140,8 +193,24 @@ export async function processCaptureQueue(
   runtime: CaptureTaskRuntime,
   targetTaskId?: string
 ): Promise<CaptureTaskExecutionResult | null> {
-  let resolvedTarget: CaptureTaskExecutionResult | null = null
+  if (targetTaskId) {
+    const task = await runtime.taskQueue.startById(targetTaskId)
+    if (!task) {
+      return null
+    }
 
+    try {
+      const payload = parseCaptureTaskEntity(task.entityId)
+      const processed = await runOneCaptureTask(task.id, payload, runtime)
+      await runtime.taskQueue.markSucceeded(task.id)
+      return processed
+    } catch (error) {
+      await runtime.taskQueue.markFailed(task.id, (error as Error).message)
+      throw error
+    }
+  }
+
+  let resolvedTarget: CaptureTaskExecutionResult | null = null
   for (;;) {
     const task = await runtime.taskQueue.startNextByType(CAPTURE_TASK_TYPE)
     if (!task) {
@@ -169,16 +238,155 @@ export async function processCaptureQueue(
   return resolvedTarget
 }
 
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitForTaskTerminalState(
+  taskQueue: TaskQueue,
+  taskId: string,
+  timeoutMs = 5_000,
+  intervalMs = 50
+) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const task = await taskQueue.get(taskId)
+    if (!task) {
+      throw new Error(`Capture task not found: ${taskId}`)
+    }
+
+    if (terminalStatuses.has(task.status)) {
+      return task
+    }
+
+    if (Date.now() >= deadline) {
+      throw new Error(`Timed out waiting for capture task completion: ${taskId}`)
+    }
+
+    await sleep(intervalMs)
+  }
+}
+
+interface PersistedCaptureResult {
+  sourceProductId: number
+  productId: number
+  snapshotPath: string
+  downloadedImagePaths: string[]
+  sourcePlatform: SourcePlatform
+  sourceUrl: string
+  title: string
+}
+
+function parsePersistedCapturePayload(rawPayload: string): {
+  captureTaskId?: string
+  downloadedImagePaths?: string[]
+  sourcePlatform?: SourcePlatform
+  sourceUrl?: string
+} {
+  try {
+    const parsed = JSON.parse(rawPayload) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as {
+        captureTaskId?: string
+        downloadedImagePaths?: string[]
+        sourcePlatform?: SourcePlatform
+        sourceUrl?: string
+      }
+    }
+  } catch {
+    // Keep backward compatibility with malformed payloads.
+  }
+
+  return {}
+}
+
+async function resolvePersistedCaptureResultByTaskId(
+  db: AppDatabase,
+  taskId: string
+): Promise<PersistedCaptureResult | null> {
+  const matcher = `%"captureTaskId":"${taskId}"%`
+  const rows = await db
+    .select({
+      sourceProductId: sourceProducts.id,
+      title: sourceProducts.title,
+      rawPayload: sourceProducts.rawPayload,
+      productId: products.id
+    })
+    .from(sourceProducts)
+    .leftJoin(products, eq(products.sourceProductId, sourceProducts.id))
+    .where(sql`${sourceProducts.rawPayload} LIKE ${matcher}`)
+    .orderBy(desc(sourceProducts.id))
+    .limit(1)
+
+  const row = rows.at(0)
+  if (!row || !row.productId) {
+    return null
+  }
+
+  const payload = parsePersistedCapturePayload(row.rawPayload)
+  if (!payload.sourcePlatform || !payload.sourceUrl) {
+    return null
+  }
+
+  const snapshotRows = await db
+    .select({
+      snapshotPath: sourceSnapshots.snapshotPath
+    })
+    .from(sourceSnapshots)
+    .where(eq(sourceSnapshots.sourceProductId, row.sourceProductId))
+    .orderBy(desc(sourceSnapshots.id))
+    .limit(1)
+  const snapshotPath = snapshotRows.at(0)?.snapshotPath
+  if (!snapshotPath) {
+    return null
+  }
+
+  return {
+    sourceProductId: row.sourceProductId,
+    productId: row.productId,
+    snapshotPath,
+    downloadedImagePaths: Array.isArray(payload.downloadedImagePaths)
+      ? payload.downloadedImagePaths.filter((value): value is string => typeof value === 'string')
+      : [],
+    sourcePlatform: payload.sourcePlatform,
+    sourceUrl: payload.sourceUrl,
+    title: row.title
+  }
+}
+
 export async function captureFromSourceUrl(
   payload: CaptureTaskPayload,
   runtime: CaptureTaskRuntime
 ): Promise<CaptureTaskExecutionResult> {
-  const queued = await enqueueCaptureTask(payload, runtime)
-  const processed = await processCaptureQueue(runtime, queued.id)
-  if (!processed) {
-    throw new Error(`Capture task queued but not processed: ${queued.id}`)
+  const normalizedPayload: CaptureTaskPayload = {
+    sourceUrl: validateSourceUrl(payload.sourceUrl, payload.sourcePlatform),
+    sourcePlatform: payload.sourcePlatform
   }
-  return processed
+  const queued = await enqueueCaptureTask(normalizedPayload, runtime)
+  const processed = await processCaptureQueue(runtime, queued.id)
+  if (processed) {
+    return processed
+  }
+
+  const terminalTask = await waitForTaskTerminalState(runtime.taskQueue, queued.id)
+  if (terminalTask.status === 'succeeded') {
+    const persistedResult = await resolvePersistedCaptureResultByTaskId(runtime.db, queued.id)
+    if (!persistedResult) {
+      throw new Error(`Capture task succeeded but result lookup failed: ${queued.id}`)
+    }
+    return {
+      taskId: queued.id,
+      sourceProductId: persistedResult.sourceProductId,
+      productId: persistedResult.productId,
+      snapshotPath: persistedResult.snapshotPath,
+      downloadedImagePaths: persistedResult.downloadedImagePaths,
+      sourcePlatform: persistedResult.sourcePlatform,
+      sourceUrl: persistedResult.sourceUrl,
+      title: persistedResult.title
+    }
+  }
+
+  throw new Error(terminalTask.lastError ?? `Capture task did not complete successfully: ${queued.id}`)
 }
 
 interface CaptureHistoryRawPayload {
@@ -213,18 +421,27 @@ export async function listCaptureHistory(db: AppDatabase): Promise<CaptureHistor
     .leftJoin(products, eq(products.sourceProductId, sourceProducts.id))
     .orderBy(desc(sourceProducts.id))
 
-  const records: CaptureHistoryRecord[] = []
-  for (const row of rows) {
-    const payload = parseCaptureHistoryRawPayload(row.rawPayload)
+  const sourceIds = rows.map((row) => row.sourceProductId)
+  const snapshotsBySourceId = new Map<number, string>()
+  if (sourceIds.length > 0) {
     const snapshotRows = await db
       .select({
+        sourceProductId: sourceSnapshots.sourceProductId,
         snapshotPath: sourceSnapshots.snapshotPath
       })
       .from(sourceSnapshots)
-      .where(eq(sourceSnapshots.sourceProductId, row.sourceProductId))
+      .where(inArray(sourceSnapshots.sourceProductId, sourceIds))
       .orderBy(desc(sourceSnapshots.id))
-      .limit(1)
+    for (const row of snapshotRows) {
+      if (!snapshotsBySourceId.has(row.sourceProductId)) {
+        snapshotsBySourceId.set(row.sourceProductId, row.snapshotPath)
+      }
+    }
+  }
 
+  const records: CaptureHistoryRecord[] = []
+  for (const row of rows) {
+    const payload = parseCaptureHistoryRawPayload(row.rawPayload)
     records.push({
       sourceProductId: row.sourceProductId,
       sourceExternalId: row.sourceExternalId,
@@ -233,7 +450,7 @@ export async function listCaptureHistory(db: AppDatabase): Promise<CaptureHistor
       sourceUrl: payload.sourceUrl ?? null,
       title: row.title,
       capturedAt: row.capturedAt,
-      snapshotPath: snapshotRows.at(0)?.snapshotPath ?? null,
+      snapshotPath: snapshotsBySourceId.get(row.sourceProductId) ?? null,
       downloadedImagePaths: Array.isArray(payload.downloadedImagePaths)
         ? payload.downloadedImagePaths.filter(
             (value): value is string => typeof value === 'string' && value.trim().length > 0

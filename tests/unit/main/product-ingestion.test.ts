@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -88,6 +88,53 @@ describe('captured product ingestion', () => {
 
       expect(persistedSnapshot?.snapshotPath).toBeTruthy()
       expect(existsSync(persistedSnapshot?.snapshotPath ?? '')).toBe(true)
+    } finally {
+      client?.sqlite.close()
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  it('rolls back database writes and removes newly written files when persistence fails', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'hgcebjjx-ingestion-fail-'))
+    const migrationsFolder = join(process.cwd(), 'drizzle')
+    let client: AppDatabaseConnection | null = null
+
+    try {
+      client = openAppDatabase(rootDir, { migrationsFolder })
+      client.sqlite.exec('DROP TABLE products')
+
+      await expect(
+        ingestCapturedProduct(
+          {
+            sourcePlatform: 'taobao',
+            sourceProductId: 'tb-fail-1',
+            sourceUrl: 'https://item.taobao.com/item.htm?id=50001',
+            title: '故障注入商品',
+            rawPayloadJson: JSON.stringify({
+              sourcePlatform: 'taobao',
+              sourceUrl: 'https://item.taobao.com/item.htm?id=50001',
+              snapshotHtml: '<html><body>broken</body></html>',
+              imageUrls: ['https://img.local/fail-1.jpg']
+            })
+          },
+          {
+            db: client.db,
+            paths: client.paths
+          }
+        )
+      ).rejects.toThrow()
+
+      const sourceRows = client.sqlite
+        .prepare('SELECT count(*) AS count FROM source_products')
+        .get() as { count: number }
+      const snapshotRows = client.sqlite
+        .prepare('SELECT count(*) AS count FROM source_snapshots')
+        .get() as { count: number }
+
+      expect(sourceRows.count).toBe(0)
+      expect(snapshotRows.count).toBe(0)
+      expect(readdirSync(client.paths.snapshotRootPath).length).toBe(0)
+      expect(readdirSync(client.paths.imageRootPath).length).toBe(0)
     } finally {
       client?.sqlite.close()
       rmSync(rootDir, { recursive: true, force: true })
