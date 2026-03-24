@@ -1,10 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import { join } from 'node:path'
+import type { Page } from '@playwright/test'
 
 const BUILD_LOCK_DIR = join(process.cwd(), '.e2e-build-lock')
 const BUILD_OUTPUTS = [join(process.cwd(), 'out', 'main', 'index.js'), join(process.cwd(), 'out', 'renderer', 'index.html')]
+const BUILD_INPUTS = [
+  join(process.cwd(), 'src'),
+  join(process.cwd(), 'package.json'),
+  join(process.cwd(), 'electron.vite.config.ts')
+]
 
 let buildChecked = false
 
@@ -30,12 +36,39 @@ function hasBuildOutputs() {
   return BUILD_OUTPUTS.every((filePath) => existsSync(filePath))
 }
 
+function getLatestModifiedTimeMs(path: string): number {
+  if (!existsSync(path)) {
+    return 0
+  }
+
+  const stats = statSync(path)
+  if (!stats.isDirectory()) {
+    return stats.mtimeMs
+  }
+
+  return readdirSync(path).reduce((latest, entry) => {
+    return Math.max(latest, getLatestModifiedTimeMs(join(path, entry)))
+  }, stats.mtimeMs)
+}
+
+function hasFreshBuildOutputs() {
+  if (!hasBuildOutputs()) {
+    return false
+  }
+
+  const newestInputTime = BUILD_INPUTS.reduce((latest, path) => {
+    return Math.max(latest, getLatestModifiedTimeMs(path))
+  }, 0)
+
+  return BUILD_OUTPUTS.every((filePath) => statSync(filePath).mtimeMs >= newestInputTime)
+}
+
 export async function ensureBuiltArtifacts() {
-  if (buildChecked && hasBuildOutputs()) {
+  if (buildChecked && hasFreshBuildOutputs()) {
     return
   }
 
-  if (hasBuildOutputs()) {
+  if (hasFreshBuildOutputs()) {
     buildChecked = true
     return
   }
@@ -52,7 +85,7 @@ export async function ensureBuiltArtifacts() {
         throw error
       }
 
-      if (hasBuildOutputs()) {
+      if (hasFreshBuildOutputs()) {
         buildChecked = true
         return
       }
@@ -66,7 +99,7 @@ export async function ensureBuiltArtifacts() {
   }
 
   try {
-    if (!hasBuildOutputs()) {
+    if (!hasFreshBuildOutputs()) {
       execSync('npm run build', { cwd: process.cwd(), stdio: 'inherit' })
     }
     buildChecked = true
@@ -122,4 +155,32 @@ export async function startStaticRendererServer(rootDir: string): Promise<{ orig
       })
     }
   }
+}
+
+export async function installCaptureBridge(
+  page: Page,
+  invoke: (channel: string, payload?: unknown) => Promise<unknown>
+) {
+  await page.exposeFunction('__captureIpcInvoke', invoke)
+  await page.addInitScript(() => {
+    const scopedWindow = window as unknown as {
+      __captureIpcInvoke: (channel: string, payload?: unknown) => Promise<unknown>
+      captureBridge: {
+        submitCapture: (payload: unknown) => Promise<unknown>
+        listCaptureHistory: () => Promise<unknown>
+        previewBatchCapture: (payload: unknown) => Promise<unknown>
+        submitBatchCapture: (payload: unknown) => Promise<unknown>
+      }
+    }
+
+    const invokeChannel = (channel: string, payload?: unknown) =>
+      scopedWindow.__captureIpcInvoke(channel, payload)
+
+    scopedWindow.captureBridge = {
+      submitCapture: (payload: unknown) => invokeChannel('capture:submit', payload),
+      listCaptureHistory: () => invokeChannel('capture:list-history'),
+      previewBatchCapture: (payload: unknown) => invokeChannel('capture:preview-batch', payload),
+      submitBatchCapture: (payload: unknown) => invokeChannel('capture:submit-batch', payload)
+    }
+  })
 }

@@ -8,7 +8,7 @@ import { openAppDatabase } from '../../src/main/db/client'
 import { CAPTURE_IPC_CHANNELS } from '../../src/main/ipc/contracts/capture'
 import { createTaskQueue } from '../../src/main/tasks/queue'
 import { captureFromSourceUrl, listCaptureHistory } from '../../src/main/tasks/capture-task'
-import { ensureBuiltArtifacts, startStaticRendererServer } from './support/renderer-harness'
+import { ensureBuiltArtifacts, installCaptureBridge, startStaticRendererServer } from './support/renderer-harness'
 
 test.describe('capture to products slice', () => {
   test.setTimeout(120_000)
@@ -59,32 +59,13 @@ test.describe('capture to products slice', () => {
         throw new Error(`Unsupported IPC channel in E2E harness: ${channel}`)
       }
 
-      await page.exposeFunction('__captureIpcInvoke', ipcInvoke)
-      await page.addInitScript(() => {
-        const invoke = (channel: string, payload?: unknown) => {
-          const scopedWindow = window as unknown as {
-            __captureIpcInvoke: (channel: string, payload?: unknown) => Promise<unknown>
-          }
-          return scopedWindow.__captureIpcInvoke(channel, payload)
-        }
-
-        const scopedWindow = window as unknown as {
-          captureBridge: {
-            submitCapture: (payload: unknown) => Promise<unknown>
-            listCaptureHistory: () => Promise<unknown>
-          }
-        }
-        scopedWindow.captureBridge = {
-          submitCapture: (payload: unknown) => invoke('capture:submit', payload),
-          listCaptureHistory: () => invoke('capture:list-history')
-        }
-      })
+      await installCaptureBridge(page, ipcInvoke)
 
       await page.goto(`${rendererServer.origin}/#/capture`)
 
       const sourceUrl = 'https://item.taobao.com/item.htm?id=20001'
       await page.locator('input#sourceUrl').fill(sourceUrl)
-      await page.locator('form button[type="submit"]').click()
+      await page.getByRole('button', { name: '开始采集' }).click()
 
       await expect
         .poll(() => {
