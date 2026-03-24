@@ -8,6 +8,13 @@
       "when": 1774320096045,
       "tag": "0000_medical_hammerhead",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1774324606650,
+      "tag": "0001_task3_queue_upgrade",
+      "breakpoints": true
     }
   ]
 }

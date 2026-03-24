@@ -46,20 +46,18 @@ CREATE TABLE `publish_products` (
 );
 --> statement-breakpoint
 CREATE TABLE `publish_tasks` (
-	`id` text PRIMARY KEY NOT NULL,
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`publish_product_id` integer NOT NULL,
 	`task_type` text DEFAULT 'publish' NOT NULL,
-	`entity_id` text NOT NULL,
-	`status` text DEFAULT 'queued' NOT NULL,
+	`status` text DEFAULT 'pending' NOT NULL,
 	`retry_count` integer DEFAULT 0 NOT NULL,
 	`last_error` text,
-	`started_at` text,
-	`completed_at` text,
+	`scheduled_at` text,
+	`executed_at` text,
 	`created_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL,
-	`updated_at` text DEFAULT CURRENT_TIMESTAMP NOT NULL
+	FOREIGN KEY (`publish_product_id`) REFERENCES `publish_products`(`id`) ON UPDATE no action ON DELETE cascade
 );
 --> statement-breakpoint
-CREATE INDEX `publish_tasks_status_created_at_idx` ON `publish_tasks` (`status`,`created_at`);--> statement-breakpoint
-CREATE INDEX `publish_tasks_type_entity_idx` ON `publish_tasks` (`task_type`,`entity_id`);--> statement-breakpoint
 CREATE TABLE `attribute_mappings` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`source_attribute` text NOT NULL,
