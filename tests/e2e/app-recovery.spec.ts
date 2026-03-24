@@ -12,6 +12,7 @@ const electronExecutablePath = electronPath as unknown as string
 
 function resolveElectronBetterSqlite3Path() {
   const candidates: Array<string | undefined> = [
+    process.env.HGCEBJJX_ELECTRON_BETTER_SQLITE3_PATH,
     process.env.HGCEBJJX_BETTER_SQLITE3_PATH,
     join(process.cwd(), '..', '..', 'node_modules', 'better-sqlite3'),
     join(process.cwd(), 'node_modules', 'better-sqlite3')
