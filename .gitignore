@@ -6,3 +6,4 @@ out/
 *.db
 logs/
 snapshots/
+test-results/

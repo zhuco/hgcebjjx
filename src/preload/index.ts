@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { CAPTURE_IPC_CHANNELS, type CaptureBridgeApi } from '../main/ipc/contracts/capture'
 import { STORES_IPC_CHANNELS, type StoreBridgeApi } from '../main/ipc/contracts/stores'
 
 const storeBridge: StoreBridgeApi = {
@@ -12,4 +13,10 @@ const storeBridge: StoreBridgeApi = {
     ipcRenderer.invoke(STORES_IPC_CHANNELS.refreshAuthorization, { storeId })
 }
 
+const captureBridge: CaptureBridgeApi = {
+  submitCapture: (payload) => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.submit, payload),
+  listCaptureHistory: () => ipcRenderer.invoke(CAPTURE_IPC_CHANNELS.listHistory)
+}
+
 contextBridge.exposeInMainWorld('storeBridge', storeBridge)
+contextBridge.exposeInMainWorld('captureBridge', captureBridge)

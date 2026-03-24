@@ -32,9 +32,13 @@ app.whenReady()
     taskQueue = createTaskQueue({ db: appDatabase.db })
 
     const recovered = await recoverInterruptedTasks({ db: appDatabase.db })
-    console.info(`任务恢复完成，恢复 ${recovered.length} 个任务`)
+    console.info(`Task recovery completed, recovered ${recovered.length} task(s).`)
 
-    disposeIpcRoutes = registerIpcRoutes({ taskQueue, db: appDatabase.db })
+    disposeIpcRoutes = registerIpcRoutes({
+      taskQueue,
+      db: appDatabase.db,
+      paths: appDatabase.paths
+    })
     mainWindow = createMainWindow()
 
     app.on('activate', () => {

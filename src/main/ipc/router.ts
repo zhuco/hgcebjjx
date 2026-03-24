@@ -2,10 +2,22 @@ import { ipcMain } from 'electron'
 import { desc, eq, sql } from 'drizzle-orm'
 import type { AppDatabase } from '../db/client'
 import { storeAuthorizations, stores } from '../db/schema'
+import type { SourcePlatform } from '../platform/sources/base-source-adapter'
 import { createDouyinAuthService } from '../platform/targets/douyin/douyin-auth-service'
 import { createPddAuthService } from '../platform/targets/pdd/pdd-auth-service'
 import type { TargetAuthService } from '../platform/targets/base-target-adapter'
 import { encryptToken } from '../security/safe-storage'
+import {
+  captureFromSourceUrl,
+  listCaptureHistory,
+  type CaptureTaskPayload
+} from '../tasks/capture-task'
+import {
+  CAPTURE_IPC_CHANNELS,
+  type CaptureHistoryRecord,
+  type SubmitCapturePayload,
+  type SubmitCaptureResult
+} from './contracts/capture'
 import {
   STORES_IPC_CHANNELS,
   type DeleteStoreResult,
@@ -18,10 +30,12 @@ import {
 } from './contracts/stores'
 import { TASKS_IPC_CHANNELS, type ListTasksQuery } from './contracts/tasks'
 import type { TaskQueue } from '../tasks/queue'
+import type { AppPaths } from '../../shared/models/app-paths'
 
 export interface RegisterIpcRoutesOptions {
   taskQueue: TaskQueue
   db: AppDatabase
+  paths?: AppPaths
 }
 
 function normalizeStorePlatform(platform: string): StorePlatform {
@@ -88,7 +102,25 @@ function parseUpdateStorePayload(payload: unknown): { storeId: string; storeIdNu
   }
 }
 
-export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): () => void {
+function parseSubmitCapturePayload(payload: unknown): SubmitCapturePayload {
+  assertObjectPayload(payload, CAPTURE_IPC_CHANNELS.submit)
+  const { sourceUrl, sourcePlatform } = payload as Partial<SubmitCapturePayload>
+
+  if (typeof sourceUrl !== 'string' || !sourceUrl.trim()) {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.submit}: sourceUrl is required`)
+  }
+
+  if (sourcePlatform && !['taobao', 'pdd', '1688', 'douyin'].includes(sourcePlatform)) {
+    throw new Error(`Invalid payload for ${CAPTURE_IPC_CHANNELS.submit}: unsupported sourcePlatform`)
+  }
+
+  return {
+    sourceUrl: sourceUrl.trim(),
+    sourcePlatform: sourcePlatform as SourcePlatform | undefined
+  }
+}
+
+export function registerIpcRoutes({ taskQueue, db, paths }: RegisterIpcRoutesOptions): () => void {
   const authServices: Record<StorePlatform, TargetAuthService> = {
     pdd: createPddAuthService(),
     douyin: createDouyinAuthService()
@@ -131,6 +163,35 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
 
   ipcMain.handle(TASKS_IPC_CHANNELS.list, async (_event, query?: ListTasksQuery) => {
     return taskQueue.list(query?.status)
+  })
+
+  ipcMain.handle(
+    CAPTURE_IPC_CHANNELS.submit,
+    async (_event, payload: unknown): Promise<SubmitCaptureResult> => {
+      if (!paths) {
+        throw new Error('Capture runtime paths are not configured')
+      }
+
+      const parsedPayload = parseSubmitCapturePayload(payload)
+      const captureResult = await captureFromSourceUrl(parsedPayload as CaptureTaskPayload, {
+        taskQueue,
+        db,
+        paths
+      })
+
+      return {
+        taskId: captureResult.taskId,
+        sourceProductId: captureResult.sourceProductId,
+        productId: captureResult.productId,
+        sourcePlatform: captureResult.sourcePlatform,
+        sourceUrl: captureResult.sourceUrl,
+        title: captureResult.title
+      }
+    }
+  )
+
+  ipcMain.handle(CAPTURE_IPC_CHANNELS.listHistory, async (): Promise<CaptureHistoryRecord[]> => {
+    return listCaptureHistory(db)
   })
 
   ipcMain.handle(STORES_IPC_CHANNELS.list, async () => {
@@ -231,6 +292,8 @@ export function registerIpcRoutes({ taskQueue, db }: RegisterIpcRoutesOptions): 
 
   return () => {
     ipcMain.removeHandler(TASKS_IPC_CHANNELS.list)
+    ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.submit)
+    ipcMain.removeHandler(CAPTURE_IPC_CHANNELS.listHistory)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.list)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.createDemoStore)
     ipcMain.removeHandler(STORES_IPC_CHANNELS.updateStore)
